@@ -1450,12 +1450,17 @@ class ArborModel(nn.Module):
         )
 
     def compute_patch_starts(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """入力の各行をその場で区切る (行頭は ByteLM の文脈が無い。推論・評価用)."""
+        """入力の各行をその場で区切る (行頭は ByteLM の文脈が無い。推論・評価用).
+
+        PAD は ByteLM が学習で見ていないのでエントロピーが高く、そのままだと 1 byte ずつ patch に
+        なって global が PAD の数だけ伸びる。PAD は区切りにしない (右 pad 前提)。
+        """
         cfg = self.cfg
-        return compute_patch_starts(
+        starts = compute_patch_starts(
             input_ids, cfg.patching_mode, self.min_patch_len, self.max_patch_len,
             self.entropy_model, cfg.entropy_threshold, eos_token_id=cfg.eos_token_id,
         )
+        return starts & (input_ids != cfg.pad_token_id)
 
     def _encoder_cross_attn(
         self, layer_idx: int, h: torch.Tensor, patch_id: torch.Tensor, is_byte: torch.Tensor,
@@ -1517,7 +1522,7 @@ class ArborModel(nn.Module):
             raise ValueError(f"入力長 {t} が max_bytes={cfg.max_bytes} を超えている")
         if patch_starts is None:
             patch_starts = self.compute_patch_starts(input_ids)
-            k = int(patch_starts.sum(1).max())
+            k = max(int(patch_starts.sum(1).max()), 1)
         else:
             k = cfg.seq_patches
         is_byte = input_ids != cfg.pad_token_id
