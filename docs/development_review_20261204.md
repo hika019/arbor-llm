@@ -289,3 +289,257 @@ RTX4090上のmatmul成功を再確認した。
 分散を抑えたり境界を強制一致させたりして隠していない。
 JA/EN/codeのfixture raw-byte BPBは8.06283 / 8.03476 / 8.07269。
 詳細は `logs/gpu_review/entropy_context_cuda_bf16.json`。
+
+## 継続対応: C++23/CUDA推論エンジンの段階導入（基準 `1e9d3f1`）
+
+対象branchは `codex/review-training-inference-contracts`、開始HEADは
+`1e9d3f11743a4287551286a37e1b764952e8c5a3`。開始時working treeはclean。
+以下は上記の初回確認・前回対応に対する最新追記であり、レビュー全体の完了宣言ではない。
+元の28件を末尾の追跡表に維持する。
+
+### INFER-01: SSD incremental inference — 実装済み / 専用engine全体は部分対応
+
+- `src/infer/recurrent.py::SSDState/ssd_step` が各Global層にFP32の `[B,H,D,D]` recurrence stateと
+  causal depthwise-convolution historyを保持する。新しいpatchだけを処理し、全prefixをscanし直さない。
+  GQA、output gate、SubLN、FFN、文書先頭でのconv/state resetを既存SSDMixerと同じ順序で処理する。
+- `src/model/arbor.py::Block.forward/ArborByteGenerator` は全SSD・hybridを実行できる。
+  full training scanは維持。prefill後もopen patch、conv、recurrenceからbyte生成を継続する。
+  SSD prefill自体はpatchの逐次処理であり、高速なnative parallel scan prefillは未実装。
+- `arbor-engine/src/kernels.cu::recurrent` はdecay、outer product、query contractionを1 kernelにまとめ、
+  GQAのKVを複製せずFP32 stateを更新する。conv/projection/gate/FFNのスケジューリングはまだPython/PyTorch側。
+- `tests/test_inference_next.py` はS/AS、conv幅1/4、EOS/連続EOS、prefill→continuationをfull scanと照合。
+  `tests/test_native_engine.py` はnative recurrence、paged+SSDを含む全体logits、BF16のentropy/entropy_char/
+  utf8/space、EOS、local windowをGPU上で照合する。小型fixtureの正当性であり、SSDの品質優越性は主張しない。
+
+### INFER-07: Native Packed Ternary — 部分対応
+
+- `arbor-engine/` にlibtorchから独立したC++23 runtimeとCUDA kernelを追加。
+  `CMakeLists.txt` は共有cudartだけでビルドできる。CUDA translation unitはnvccのC++20、hostはC++23。
+  PyTorch Tensorを渡す `src/bindings.cpp` は検証・段階移行用の別bridgeである。
+- `src/infer/packed.py::NativePackedLinear` はpacked uint8とFP32 scalar scaleのみを保持。
+  BitLinearのFP shadow parameter・persistent dense dequantized weightを保持しない。
+  kernelは2bit codeをload時にdecodeし、BF16/FP16/FP32の入出力を直接扱う。
+  BF16→FP32入力copyと出力の戻しcopyを除くためtyped kernelを追加した。
+- 量子化規則は既存 `ternary_quantize_int8/pack_ternary_weight` を共有する。
+  absmean・除算・RNEは元のshadow dtypeで実行し、4値/byte、rowごとにpadding code=1。
+  BF16/FP32の復号値と学習側quantizerの一致をGPUテストする。
+  STEの `w + (quant(w)-w).detach()` の浮動小数点相殺までbitwise一致するという意味ではない。
+- version1 exporter/loaderはsafetensors、config、layer metadata、SHA256を保存・検証する。
+  loaderはmeta modelから構築し、元のdense BitLinearを実体化しない。layer集合・shape・dtype・scale・
+  reserved code・paddingを検証し、RoPEの非persistent bufferを再構築する。
+  training projection fusion導入済みmodelは拒否し、checkpointからfresh modelをexportする。
+- `scripts/export_native_model.py --checkpoint DIR --output BUNDLE`、
+  `scripts/generate_native.py --model BUNDLE --prompt TEXT` が実行経路。
+  後者はpacked module、native SSD、Global paged KV、GPU sampling、extendを接続するが、
+  **モデル全体をC++で実行する完成済みengineではない**。Pythonのモデルスケジューラが残る。
+- 現kernelはdecode向けの基本実装。Tensor Coreのpacked prefill、多request fused GEMM、
+  activation quantization融合、全モデルのnative実行、学習済み1Bのthroughputは残課題。
+  nativeというだけでdenseより速いとは扱わない。
+
+### INFER-08: Decoder K/V projection cache — 実装済み
+
+- `CrossAttention.project_kv/forward_per_byte_projected` と
+  `ArborByteGenerator._cache_decoder_context` を追加。
+  decoder各層のnorm/K/Vをpatch更新時・文書BOS更新時・prefill時に保存し、同じpatch内のbyteではqueryだけを投影する。
+  学習forwardは各batchの投影をその都度実行し、optimizer更新をまたぐ重みcacheは導入していない。
+- projection hookの回数、cached/full logits、EOS、prefillをテスト。
+  単体時間と1B全体時間は別表に記録する。
+
+### INFER-05 / INFER-06: 独立cacheとfull-history継続 — 部分対応
+
+- Byte encoder/decoder KV、Entropy LMのwindow KV、Global attention KV、SSD state、decoder cross K/Vを分離。
+  `src/infer/paged.py::PagedKVCache` はGlobal attentionを固定サイズpageとGPU pointer tableで管理し、
+  追記時に全KVをconcatしない。CUDA kernelはpageから直接GQA attentionを計算する。
+  現段階はbatch1。EOS時のshared BOSの可視性はReference Modelと一致させる。
+  page budget超過は明示的errorとし、履歴を黙ってevictしない。
+- `context_policy=extend` を追加。初期max_context超過後もabsolute byte/patch位置と全履歴を維持し、
+  毎byteの末尾窓prefillを実行しない。RoPE bufferは位置に応じて拡張する。
+  initial budgetを超えるparallel prefillとその後のpushも検証する。
+- `error` と `recompute` は別の明示policyとして維持。extendでlocal windowを勝手に追加しない。
+  local window=Noneの既存modelはByte KVが履歴に比例して増える。open patchも人工的な上限で切らない。
+  数学的なfull-history継続は、学習済み位置範囲外での品質保証を意味しない。
+- prefill後のopen patch表現・現Global出力は必要部分をcloneし、viewが不要な全prefill activationを保持することを避ける。
+- 複数request間のpage共有・prefix refcount・allocator/scheduler統合、実モデルの長文脈性能測定は未完。
+
+### INFER-09: GPU state / sampling / synchronization — 部分対応
+
+- `arbor::DualClock` はByte/PatchそれぞれのCUDA streamとevent依存を保持。
+  byte位置、確定patch数、open長、last token、pending patch、doc ID、errorをGPUに置く。
+  entropy/staticのboundary tickとpatch commitを別kernelにし、未commit patchの上書きをerrorにする。
+  異なるGPUのtensorを渡す場合は拒否し、state Tensorはclockのownershipを保持する。
+  state初期化もpatch_ready eventに含め、非default producer streamからの最初の呼出でraceしない。
+- native samplingはGPU上でmask、temperature、argmax/categorical、counter-based RNGを実行。
+  `sampling_backend=gpu` は既存top-k/top-pをCUDA Tensor上で実行し、nativeは現段階でtop_k=0/top_p=1だけを受け付ける。
+  logits全体をCPUへ送る代わりに、Pythonへ返すsampled tokenだけを読み出す。
+- Entropy/char-restのscalarをTensorのまま保持し、毎byteのfloat変換を除去。
+  entropy_charのrise判定も同じTensorを二重にbool化しないようにした。
+  entropy値、閾値、min/max、EOSの抽象化規則は変更していない。
+- Python側のbyte ID、UTF-8 state、boundary bool、patch dispatchは依然hostにある。
+  DualClockはnative制御のprimitiveであり、全モデルのGPU conditional dispatchには未接続。
+  GPU resident化・同期除去が完了したという報告はしない。
+
+### TRAIN-07: 実際の1B構成によるCross Attention比較 — 部分対応
+
+- `scripts/bench_arbor_full.py` は `configs/arbor.yaml` と既存entropy configを読み、
+  Global2048×20層・local768×1/2層・hash230.4M・Entropy LM82.99Mを持つ実モデルを構築する。
+  総parameter1,251,611,648（Entropy LMを含む）。既存アーキテクチャを再実装していない。
+- B1/T8192/K512、同一の不均一なprepacked boundary、固定乱数重み、BF16、forward+backwardを比較する。
+  synthetic boundaryは同じ演算workloadの対照入力であり、Entropy Patchingの規則の変更でも、
+  学習済みEntropy LMのboundary品質評価でもない。processed bytes/valid target bytesはいずれも8192。
+- 実行backendは明示的にeager STE / SDPA。本走のcompiled flex / packed-lowbit autotuning / optimizerを含む
+  end-to-end学習throughputではない。checkpoint symlink先 `/mnt/nas/checkpoints` が検証containerから
+  見えないため、学習済みcheckpointによる品質・実データ評価は未測定。
+- 全体の比較でautocastのprecision差を検出。`einsum(q.float(), k.float())` もautocast対象のため、
+  reference segmented score/weighted valueとdecoder scoreのFP32演算を明示的にautocast対象外にした。
+  trainingとincrementalの数式を変える最適化ではなく、意図したreduction精度の明示である。
+- 全モデルのlossと代表cross projection gradientも比較する。BF16+STEでの同一reference再実行にも差があり、atomic reduction・離散量子化の
+  影響を含む要因分離が必要。候補間のbitwise/full-gradient一致を主張しない。
+  reference自身の再実行差も対照として保存し、chunkedの既定化はしない。
+
+### TRAIN-09: Entropy LMと本体の競合 — 部分対応
+
+- 同じ1B構成、同じ8192 bytes、実Entropy LM構成83M/window512を使い、main単独、Entropy単独、
+  同じ仕事量の逐次実行、別host worker+別CUDA streamでの並行実行を測定。
+  後者はGPU資源競合に加えてhost submission/GILの競合も含む。単一host threadでenqueue順だけを変えた
+  試行は真のPrefetchedPacker相当の並行実行として採用しない。
+- `PrefetchedPacker(mode="synchronous")` と `speed.entropy_prefetch_mode: synchronous` を追加。
+  選択時はbackground ByteLM workerと先読みを行うCudaBatchPrefetcherを止め、現在stepと次のEntropy計算が
+  同時に走らない実行policyを提供する。CPU source先読みは維持し、pending batchはresume時に先にreplayする。
+  overlapは既定のまま。batch列・boundary・packer state/resumeを両policyで照合する。
+- この切替は競合回避手段の実装であって、全構成での速度改善を意味しない。
+  mainのcompiled kernel構成、data供給、Entropy scoring chunk、prefetch depthで有利なpolicyは変わる。
+  本走のpacker/optimizer/compileを含めた長時間のvalid bytes/s比較は残す。
+
+### 28件の追跡表（今回追記時点の最新状態）
+
+「実装済み」は記載した機能の範囲を指す。実モデルの品質・本走性能の未測定を解消した意味ではない。
+「部分対応」の残項目は元Issueに残し、別Issueへ分離したことにして削除しない。
+
+| ID | 最新状態 | 実装・検証範囲 / 残課題 |
+|---|---|---|
+| TRAIN-01 | 実装済み | Entropy checkpoint欠落・構成不一致のfail-fast。学習済み境界品質は別途評価。 |
+| TRAIN-02 | 未対応 | SFTのassistant-only labelとdocument/turn EOSをpackerへ統合。既存の明示拒否は維持。 |
+| TRAIN-03 | 実装済み（契約） | Single GPU/torchrun環境の明示検証。multi-GPU本走性能の実機検証は未測定。 |
+| TRAIN-04 | 部分対応 | continuous lane/EOS/window契約、state復元テスト。学習済み83Mの閾値近傍・precision/chunk依存監査は実測待ち。 |
+| TRAIN-05 | 部分対応 | exact/best_effortの区別、local immutable shard/stateful shuffle復元。実HFデータ・長時間中断一致は実測待ち。 |
+| TRAIN-06 | 実装済み（指標） | objectiveとraw-byte BPB、position/patch strata。学習済みrunでの評価値は未測定。 |
+| TRAIN-07 | 部分対応 | Cross Attention候補、GPU単体・実1B構成のforward/backward比較、AMP精度明示。compiled本走と学習品質・勾配差の追加検証を残す。 |
+| TRAIN-08 | 実測待ち | 既存byte bucket/fixed patch axisを利用。padding比、再compile、実データvalid bytes/sの実測を残す。 |
+| TRAIN-09 | 部分対応 | 実1B+83Mの競合測定、同期/並行policyを実装。本走compile/optimizer/packerを含む長時間評価は未測定。 |
+| TRAIN-10 | 実測待ち | hash230.4Mの容量は確認。optimizerメモリ・時間と品質ablationは未測定。 |
+| INFER-01 | 部分対応 | SSD/hybridのincremental・conv/state resetとCUDA recurrenceを実装。全体native化と高速parallel SSD prefillを残す。 |
+| INFER-02 | 実装済み（契約） | 無視されていたattention_maskを明示拒否。left/right paddingの汎用batch実行は未実装。 |
+| INFER-03 | 部分対応 | Full/cached/prefill、EOS、open patch、window、SSD、packedのlogits parity。長時間・学習済み実モデルの監査を残す。 |
+| INFER-04 | 部分対応 | attention byte/globalのparallel prefill。SSD prefillは逐次recurrence、native packed prefill高速化は未実装。 |
+| INFER-05 | 部分対応 | Byte/Patch/SSD/Entropy/cross cache分離、Global paged KVとGPU pointer table。shared allocator・prefix共有・multi-requestは未実装。 |
+| INFER-06 | 部分対応 | extendで毎byteの全context再計算を除去。長文脈実モデル性能・位置外挿品質・window=Noneのメモリ予算は課題。 |
+| INFER-07 | 部分対応 | versioned packed exporter/loader、shadowなし直接CUDA演算、GPU quantizer/model parity。prefillと本番級GEMM、全モデルnative、実checkpoint throughputを残す。 |
+| INFER-08 | 実装済み | decoder各層のK/Vをpatch単位でcache。呼出回数・logits・単体時間を検証。全体速度への寄与は別途評価。 |
+| INFER-09 | 部分対応 | GPU sampling/RNG、entropy scalarの不要copy削減、dual-clock GPU primitive。Python byte/boundary同期と全体GPU dispatchは残る。 |
+| INFER-10 | 未対応 | Speculative decoding、SSD/conv/KVのrollback、acceptance parityは未実装。 |
+| INFER-11 | 未対応 | Dual-clock continuous batching、request間prefix共有・refcount・admission schedulerは未実装。 |
+| RESEARCH-01 | 実測待ち | token/BLT × BF16/BitNetの同一品質・FLOPs比較。優越性は未実証。 |
+| RESEARCH-02 | 部分対応 | 比較config生成・parameter countは既存。Entropy LM規模/window/精度別の学習結果は未測定。 |
+| RESEARCH-03 | 実測待ち | 既存local_bitnet設定を使用。local BF16とGlobal contributionの品質・費用比較は未測定。 |
+| RESEARCH-04 | 部分対応 | 既存hybrid/window/GQA設定とincremental基盤。1BのAttention対SSDの品質・長文脈性能比較は未測定。 |
+| RESEARCH-05 | 実測待ち | hash/cross-attention/pooling ablation。今回のCross Attention実装比較で研究課題を代替しない。 |
+| RESEARCH-06 | 実測待ち | patching方式別BPB/費用・文字内境界・抽象化品質。patch長や個数の均一化・分散最小化を目的にしない。 |
+| RESEARCH-07 | 未対応 | Compute-aware patching/shared encoderは独立した探索。現Entropy Patchingを置換しない。 |
+
+### 再現方法と成果物の区別
+
+CPU正当性:
+
+```powershell
+.\.venv-review\Scripts\python.exe -m pytest tests/test_inference_next.py tests/test_review_contracts.py tests/test_arbor.py tests/test_generate.py tests/test_patch_packer.py tests/test_train.py -q --ignore=checkpoints --ignore=.venv --ignore=.venv-review
+```
+
+GPUはCUDA環境のLinuxで、GPU測定jobを重ねずに実行する。
+`ARBOR_NATIVE_BUILD_DIR` はnative extensionの書込可能なbuild directory、
+`ARBOR_TORCH_EXTENSIONS_DIR` は既存boundary extensionのbuild directoryを指す。
+CUDA runtime wheelにlibcudart.soの開発用link名が無い場合はbuild directory内にversioned libraryへの
+linkを作り、`LIBRARY_PATH` にそのdirectoryを指定する。元の本走環境を書き換える必要はない。
+
+```bash
+cmake -G Ninja -S arbor-engine -B BUILD -DCUDAToolkit_ROOT="$CUDA_HOME" \
+  -DCUDA_CUDART="$CUDA_HOME/lib/libcudart.so.13" -DARBOR_CUDA_ARCH=89
+cmake --build BUILD -j2
+ctest --test-dir BUILD --output-on-failure
+python -m pytest tests/test_native_engine.py tests/test_inference_next.py tests/test_gpu_review.py -q
+python scripts/bench_arbor_full.py --config configs/arbor.yaml --repeats 10 --output RESULTS/arbor_1b.json
+python scripts/bench_native_inference.py --output RESULTS/native_bench.json
+python scripts/export_native_model.py --checkpoint TRAINING_CHECKPOINT --output PACKED_BUNDLE
+python scripts/generate_native.py --model PACKED_BUNDLE --prompt '日本語で説明してください'
+```
+
+`logs/native_review/` のraw JSON、JUnit XML、build logはローカル検証成果物（gitignore対象）。
+文書の表へ測定値を転記する。script追加だけを性能改善の完了条件にはしていない。
+PRO6000 Blackwell / DGX Sparkは実機が無く未測定。生成品質・BPB・研究上の優劣は今回の乱数重み測定から判断しない。
+
+### 最終GPU実測（上記継続対応の実装）
+
+RTX4090 / driver617.42 / capability8.9、Python3.13.15、PyTorch2.14.0+cu130、
+nvcc/NVVM/CRT13.0.88・runtime13.0.96。GPU jobを重ねず、warmupを除いた中央値。
+デスクトップ兼用GPUでありclock固定・電力固定は行っていない。
+source hashは `logs/native_review/environment_final.json` に記録する。
+
+**TRAIN-07 / TRAIN-09: 実1B構成全体**（B1、8192 bytes、512 patches、BF16、warmup1、10反復）
+
+| Case | wall中央値 / min–max (ms) | CUDA event中央値 (ms) | peak allocated (MiB) |
+|---|---:|---:|---:|
+| main forward+backward / reference | 196.013 / 191.32–230.36 | 195.847 | 6962.8 |
+| main forward+backward / chunked | 195.398 / 191.21–268.78 | 195.310 | 7010.8 |
+| frozen Entropy LM単独 / chunk1024×8 | 139.647 / 132.37–153.00 | 139.568 | 2454.8 |
+| 同じ仕事量・逐次実行 | 327.489 / 322.10–370.27 | 327.402 | 6962.8 |
+| 同じ仕事量・別worker/stream並行実行 | 465.712 / 434.06–497.60 | 465.614 | 7004.0 |
+
+- Cross候補の全体wall差は約0.3%、分布が重なり、chunkedはpeakも増えた。
+  この条件からchunkedの優位は結論しない。referenceを既定のまま維持する。
+- 並行実行中のmain event中央値は465.067ms（単独195.847ms）。host/GPUの両方で
+  競合する既存eager workloadでは、同期policyで同じ仕事量のwall中央値が約29.7%小さくなる。
+  `entropy_prefetch_mode=synchronous` はこの競合を避ける選択肢として実装・resume検証した。
+  本走のcompiled low-bit kernelで同じ改善率になるとの主張はしない。
+- full-model lossはreference=5.70348358、同reference再実行=5.70332432、chunked=5.70382023。
+  代表encoder cross parameterのgradient相対L2差はreference再実行で4.0–4.7%、
+  chunked対referenceで5.6–5.9%。同一referenceの再実行差も検出した。atomic reduction等の
+  有限精度差がSTEで増幅する可能性はあるが、再実行差の原因は未確定。
+  これは「勾配一致を達成した」という結果ではない。数式上の同等性と有限精度の実測差を分け、
+  deterministic reductionを用いた切り分けと学習品質比較をTRAIN-07の残課題にする。
+- precision明示前の対照は `arbor_1b_amp_before.json` に保存。採用したworker並行測定は
+  `arbor_1b.json`、stdoutは `full_model_final.log`。古い単一host thread enqueue試行を最終競合値に混ぜない。
+
+**INFER-01 / INFER-07 / INFER-08: primitive比較**（30反復、warmup5）
+
+| Case | 参照 wall / CUDA event (µs) | native/cache wall / CUDA event (µs) |
+|---|---:|---:|
+| packed M1 / N2048 K5632 | dense 273.30 / 224.42 | 269.00 / 220.54 |
+| packed M1 / N5632 K2048 | dense 309.65 / 244.66 | 269.85 / 222.03 |
+| packed M16 / N2048 K5632 | dense 272.50 / 217.41 | 405.85 / 354.64 |
+| packed M16 / N5632 K2048 | dense 264.75 / 215.84 | 442.80 / 384.51 |
+| decoder cross d768/H12/k2、patch K/V投影再利用 | 833.55 / 771.33 | 707.75 / 641.17 |
+| SSD recurrence H16/HKV4/D128、FP32 state | Torch 257.30 / 200.50 | CUDA 93.85 / 42.13 |
+
+- packedは両shapeともmatrix保存領域23,068,672 → 2,883,588 bytes（22.0 → 約2.75MiB）。
+  nativeのshadow/dequant cacheは0 bytes。BF16 activation quantizationは両case共通で測定内に含む。
+  dense側のweightは事前量子化済み。小さいMでの差と重み容量削減は確認できるが、M16では遅い。
+  full1Bのnative prefill/decode throughputは未測定であり、INFER-07を完了扱いにしない。
+- decoder cacheはこの単体条件でwall約15.1%短縮。SSD state kernelもこの単体条件で短縮。
+  Python dispatch・ほかのprojection・conv・LM・samplingを含むend-to-endの改善率ではない。
+- CUDA event区間にもPythonが次のkernelをenqueueするまでのidleが入り得る。
+  このeager測定値をkernel単体のdevice実行時間やGPU帯域上限値として扱わない。
+  raw sampleは `native_bench.json`、stdoutは `native_bench_final.log`。
+
+### 最終検証結果
+
+- Linux/RTX4090の関連回帰: **443 passed、skipなし**、235.27秒。
+  native integration、既存CUDA boundary、flex/compile、gradient、packer/prefetch、checkpointを含む。
+  `logs/native_review/regressions_final.xml` / `regressions_final.log`。
+- Windows CPUの関連回帰: **312 passed、CUDA依存10 skipped**、30.82秒。
+  `logs/native_review/cpu_final.xml`。CPU結果をGPU性能の根拠には使わない。
+- libtorch非依存のCMake build/CTest: **1 passed**。
+  単なる起動確認に留めず、raw CUDA pointerでpacked演算、SSD recurrence、独立clockのstateを照合した。
+  `cmake_final.log` / `ctest_final.log`。
+- 変更Pythonファイルのruff、`git diff --check`は成功。
+- FP16追加後のnative専用GPUテスト: **18 passed**、40.11秒。
+  FP32/BF16/FP16のpacked演算・paged GQA、SSD、export/load、モデル全体、sampling、seed/UTF-8を確認。
+  `logs/native_review/native_final.xml` / `native_final.log`。443件の回帰と重複するため件数を単純加算しない。

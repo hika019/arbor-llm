@@ -334,9 +334,13 @@ class PrefetchedPacker:
     def __init__(
         self, packer: PatchPacker, rows: int, depth: int = 3,
         initial_batches: list[dict] | None = None, device: torch.device | None = None,
+        mode: str = "overlap",
     ) -> None:
+        if mode not in ("overlap", "synchronous"):
+            raise ValueError("packer prefetch mode must be overlap or synchronous")
+        self.mode = mode
         self.packer, self.rows, self.depth = packer, int(rows), max(1, int(depth))
-        self.stream = torch.cuda.Stream(device) if device is not None and device.type == "cuda" else None
+        self.stream = torch.cuda.Stream(device) if mode == "overlap" and device is not None and device.type == "cuda" else None
         self._replay = deque(initial_batches or [])
         self._buf: deque = deque()
         self._cond = threading.Condition()
@@ -350,8 +354,10 @@ class PrefetchedPacker:
                 for t in (lane.tail_ids, lane.tail_ent, lane.tail_rest, *(lane.lm_state or ())):
                     if isinstance(t, torch.Tensor) and t.is_cuda:
                         t.record_stream(self.stream)
-        self._thread = threading.Thread(target=self._worker, daemon=True, name="patch-packer")
-        self._thread.start()
+        self._thread = None
+        if mode == "overlap":
+            self._thread = threading.Thread(target=self._worker, daemon=True, name="patch-packer")
+            self._thread.start()
 
     def _worker(self) -> None:
         stream_ctx = torch.cuda.stream(self.stream) if self.stream is not None else nullcontext()
@@ -389,6 +395,11 @@ class PrefetchedPacker:
     def __next__(self) -> dict:
         if self._replay:
             return self._replay.popleft()
+        if self.mode == "synchronous":
+            with self._pack_lock:
+                if self._stop:
+                    raise StopIteration
+                return self.packer.next_batch(self.rows)
         with self._cond:
             while not self._buf and not self._exhausted and self._exc is None:
                 self._cond.wait()
@@ -415,7 +426,8 @@ class PrefetchedPacker:
         with self._cond:
             self._stop = True
             self._cond.notify_all()
-        self._thread.join(timeout=30.0)
+        if self._thread is not None:
+            self._thread.join(timeout=30.0)
 
 
 def _cat_tail(prev: torch.Tensor | None, new: torch.Tensor) -> torch.Tensor:

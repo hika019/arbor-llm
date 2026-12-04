@@ -256,7 +256,8 @@ def _drain_iter(it) -> list[dict]:
         return out
 
 
-def test_prefetched_packer_yields_same_batches():
+@pytest.mark.parametrize("mode", ["overlap", "synchronous"])
+def test_prefetched_packer_yields_same_batches(mode):
     from src.data.patch_packer import PrefetchedPacker
 
     cfg = _cfg("space")
@@ -266,7 +267,7 @@ def test_prefetched_packer_yields_same_batches():
     want = _drain_iter(iter(lambda: plain.next_batch(2), None))
     packer = _packer(cfg, "cpu")
     packer.set_source(iter(batches))
-    pre = PrefetchedPacker(packer, 2, depth=3)
+    pre = PrefetchedPacker(packer, 2, depth=3, mode=mode)
     got = _drain_iter(pre)
     pre.close()
     assert len(got) == len(want)
@@ -275,7 +276,8 @@ def test_prefetched_packer_yields_same_batches():
             assert torch.equal(a[k], b[k]), k
 
 
-def test_prefetched_packer_state_dict_resumes_without_gaps():
+@pytest.mark.parametrize("mode", ["overlap", "synchronous"])
+def test_prefetched_packer_state_dict_resumes_without_gaps(mode):
     from src.data.patch_packer import PrefetchedPacker
 
     cfg = _cfg("entropy_char")
@@ -299,14 +301,14 @@ def test_prefetched_packer_state_dict_resumes_without_gaps():
     source = Source()
     first = _packer(cfg, "cpu")
     first.set_source(source)
-    pre = PrefetchedPacker(first, 2, depth=3)
+    pre = PrefetchedPacker(first, 2, depth=3, mode=mode)
     head = [next(pre) for _ in range(4)]
     pos, packer_state, pending = pre.state_dict(lambda: source.pos)
     pre.close()
     resumed = _packer(cfg, "cpu")
     resumed.load_state_dict(packer_state)
     resumed.set_source(iter(batches[pos:]))
-    pre2 = PrefetchedPacker(resumed, 2, depth=3, initial_batches=pending)
+    pre2 = PrefetchedPacker(resumed, 2, depth=3, initial_batches=pending, mode=mode)
     got = head + _drain_iter(pre2)
     pre2.close()
     assert len(got) == len(want)

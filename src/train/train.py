@@ -1830,6 +1830,15 @@ def main() -> int:
         print(f"[train] grad_accum_steps={accum_schedule.describe()}")
     sync_each_step = bool(cfg["speed"].get("sync_each_step", False))
     cuda_prefetch = bool(cfg["speed"].get("cuda_prefetch", False)) and device.type == "cuda"
+    entropy_prefetch_mode = str(cfg["speed"].get("entropy_prefetch_mode", "overlap"))
+    if entropy_prefetch_mode not in ("overlap", "synchronous"):
+        raise ValueError("entropy_prefetch_mode must be overlap or synchronous")
+    if packer is not None:
+        print(f"[train] entropy_prefetch_mode={entropy_prefetch_mode}")
+        if entropy_prefetch_mode == "synchronous":
+            # The CUDA preloader also calls next(source). Disable it so the
+            # packer cannot enqueue the next ByteLM pass beside this step.
+            cuda_prefetch = False
     # CPU 側 packing の先読み深さ。num_workers>0 なら DataLoader が既に並列なので無効。
     cpu_prefetch_depth = int(cfg["speed"].get("cpu_prefetch_depth", 3))
     if int(data_cfg.get("num_workers", 0)) != 0:
@@ -2134,10 +2143,16 @@ def main() -> int:
             packer_prefetcher = PrefetchedPacker(
                 packer, int(data_cfg["micro_batch_size"]), depth=max(cpu_prefetch_depth, 1),
                 initial_batches=pending_packed_batches, device=device,
+                mode=entropy_prefetch_mode,
             )
             pending_packed_batches = None
             source_iter = packer_prefetcher
         if not cuda_prefetch:
+            if pending_prefetch_batch is not None:
+                # Changing stream policy must replay an already prepared
+                # CUDA batch before consuming the restored packer/source.
+                source_iter = itertools.chain([pending_prefetch_batch], source_iter)
+                pending_prefetch_batch = None
             return source_iter
         initial_batch = pending_prefetch_batch
         pending_prefetch_batch = None

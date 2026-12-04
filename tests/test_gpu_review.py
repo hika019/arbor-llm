@@ -47,8 +47,9 @@ def test_gpu_cross_attention_forward_backward_parity(dtype):
     valid = torch.arange(137, device="cuda")[None] < 133
     valid = valid.expand(2, -1)
     qq, vv = q.detach().clone().requires_grad_(), kv.detach().clone().requires_grad_()
-    a = ref.forward_segments(q, kv, pid, valid)
-    b = other.forward_segments_chunked(qq, vv, pid, valid)
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
+        a = ref.forward_segments(q, kv, pid, valid)
+        b = other.forward_segments_chunked(qq, vv, pid, valid)
     tol = 2e-5 if dtype == torch.float32 else 0.02
     torch.testing.assert_close(a, b, atol=tol, rtol=tol)
     a.float().square().mean().backward()

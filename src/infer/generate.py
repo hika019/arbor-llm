@@ -213,6 +213,9 @@ def generate_byte_stream(
     utf8_mask: bool = True,
     stop_on_eos: bool = False,
     eos_token_id: int = 2,
+    sampling_backend: str = "cpu",
+    global_cache: str = "contiguous",
+    native_ssd: bool = False,
 ) -> Iterator[int]:
     """1 バイトずつ生成し、生バイト値 (0..255) を逐次 yield する.
 
@@ -237,15 +240,25 @@ def generate_byte_stream(
         for byte in raw:
             utf8_state.push(byte)
 
+    if sampling_backend not in ("cpu", "gpu", "native"):
+        raise ValueError("sampling_backend must be cpu, gpu or native")
+    if sampling_backend != "cpu" and device.type != "cuda":
+        raise ValueError("GPU sampling requires CUDA")
+    if sampling_backend == "native" and (top_k > 0 or 0 < top_p < 1):
+        raise ValueError("native sampling currently requires top_k=0 and top_p=1")
+    counters = torch.zeros(1, device=device, dtype=torch.int64) if sampling_backend == "native" else None
+    native_seed = (seed if seed is not None else torch.Generator().seed()) & ((1 << 64) - 1)
     generator = None
     if seed is not None:
-        generator = torch.Generator(device="cpu").manual_seed(seed)
+        generator = torch.Generator(device="cpu" if sampling_backend == "cpu" else device).manual_seed(seed)
 
     use_autocast = dtype in (torch.bfloat16, torch.float16)
     if max_context is None:
         max_context = model.cfg.max_bytes if isinstance(model, ArborModel) else 2048
-    if max_context < 1 or context_policy not in ("error", "recompute"):
-        raise ValueError("max_context >= 1 and context_policy=error|recompute are required")
+    if max_context < 1 or context_policy not in ("error", "recompute", "extend"):
+        raise ValueError("max_context >= 1 and context_policy=error|recompute|extend are required")
+    if context_policy == "extend" and not (use_cache and isinstance(model, ArborModel)):
+        raise ValueError("extend requires cached Arbor inference")
     if isinstance(model, ArborModel):
         if max_context > model.cfg.max_bytes:
             raise ValueError("max_context exceeds model.max_bytes")
@@ -254,7 +267,8 @@ def generate_byte_stream(
 
     gen: ArborByteGenerator | None = None
     if use_cache and isinstance(model, ArborModel):
-        gen = ArborByteGenerator(model, max_context=max_context, context_policy=context_policy)
+        gen = ArborByteGenerator(model, max_context=max_context, context_policy=context_policy,
+                                 global_cache=global_cache, native_ssd=native_ssd)
         with amp_context():
             last_logits = gen.prefill(ids)
 
@@ -273,7 +287,7 @@ def generate_byte_stream(
             )
             with ctx:
                 logits = model(x).logits[0, -1].float()
-        eos_logit = float(logits[eos_token_id]) if stop_on_eos else None
+        eos_logit = logits[eos_token_id].clone() if stop_on_eos else None
         logits[:BYTE_OFFSET] = float("-inf")  # 特殊 ID は出さない
         logits = logits[:VOCAB_SIZE]
         if utf8_mask:
@@ -285,8 +299,13 @@ def generate_byte_stream(
         at_boundary = (not utf8_mask) or utf8_state.remaining == 0
         if stop_on_eos and at_boundary:
             logits[eos_token_id] = eos_logit
-        # multinomial を CPU generator で引くため logits を CPU に移す
-        next_id = _sample_next(logits.cpu(), temperature, top_k, top_p, generator)
+        if sampling_backend == "native":
+            from src.infer.native import sample
+            next_id = int(sample(logits.unsqueeze(0), counters, seed=native_seed,
+                                 temperature=max(0., temperature))[0])
+        else:
+            next_id = _sample_next(logits.cpu() if sampling_backend == "cpu" else logits,
+                                   temperature, top_k, top_p, generator)
         if stop_on_eos and next_id == eos_token_id:
             return  # 応答終端。EOS 自体は yield しない
         ids.append(next_id)
@@ -318,6 +337,9 @@ def generate_stream(
     utf8_mask: bool = True,
     stop_on_eos: bool = False,
     eos_token_id: int = 2,
+    sampling_backend: str = "cpu",
+    global_cache: str = "contiguous",
+    native_ssd: bool = False,
 ) -> Iterator[str]:
     """1 バイトずつ生成し、UTF-8 として確定した文字列片を逐次 yield する."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors=decode_errors)
@@ -337,6 +359,9 @@ def generate_stream(
         utf8_mask=utf8_mask,
         stop_on_eos=stop_on_eos,
         eos_token_id=eos_token_id,
+        sampling_backend=sampling_backend,
+        global_cache=global_cache,
+        native_ssd=native_ssd,
     ):
         piece = decoder.decode(bytes([byte]))
         if piece:
@@ -396,7 +421,7 @@ def main() -> int:
     p.add_argument("--seed", default=None, type=int)
     p.add_argument("--max-context", default=None, type=int,
                    help="推論時に使う最大文脈長。既定は checkpoint の model.max_bytes")
-    p.add_argument("--context-policy", choices=("error", "recompute"), default="recompute",
+    p.add_argument("--context-policy", choices=("error", "recompute", "extend"), default="recompute",
                    help="上限超過で停止、または末尾max_context byteを再計算（cache有無で共通）")
     p.add_argument(
         "--decode-errors",
@@ -424,6 +449,9 @@ def main() -> int:
                              help="ArborByteGenerator の KV cache を使う (実験的・高速)")
     cache_group.add_argument("--no-cache", action="store_true",
                              help="KV cache を使わずフルフォワードで生成 (既定)")
+    p.add_argument("--sampling-backend", choices=("cpu", "gpu", "native"), default="cpu")
+    p.add_argument("--global-cache", choices=("contiguous", "paged"), default="contiguous")
+    p.add_argument("--native-ssd", action="store_true")
     args = p.parse_args()
 
     if not args.interactive and args.prompt is None:
@@ -470,6 +498,9 @@ def main() -> int:
                 context_policy=args.context_policy,
                 seed=args.seed,
                 use_cache=args.cache,
+                sampling_backend=args.sampling_backend,
+                global_cache=args.global_cache,
+                native_ssd=args.native_ssd,
                 utf8_mask=not args.no_utf8_mask,
             ):
                 generated.append(byte)
@@ -490,6 +521,9 @@ def main() -> int:
                 max_context=max_context, seed=args.seed,
                 context_policy=args.context_policy,
                 use_cache=args.cache,
+                sampling_backend=args.sampling_backend,
+                global_cache=args.global_cache,
+                native_ssd=args.native_ssd,
                 decode_errors=args.decode_errors,
                 utf8_mask=not args.no_utf8_mask,
             ):

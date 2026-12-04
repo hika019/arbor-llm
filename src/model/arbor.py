@@ -236,6 +236,9 @@ class RotaryEmbedding(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """q, k: (B, n_heads, T, head_dim)。pos_offset は逐次生成時の絶対位置."""
         t = q.size(-2)
+        if pos_offset + t > self.max_pos:
+            self.max_pos = max(2 * self.max_pos, pos_offset + t)
+            self.reset_parameters()
         cos = self.cos[pos_offset:pos_offset + t].to(q.dtype)
         sin = self.sin[pos_offset:pos_offset + t].to(q.dtype)
         return _apply_rope(q, cos, sin), _apply_rope(k, cos, sin)
@@ -307,6 +310,11 @@ class Attention(nn.Module):
             k = self.wk(x).view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2)
             v = self.wv(x).view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2)
         q, k = self.rope(q, k, pos_offset)
+        if kv_cache is not None and hasattr(kv_cache, "native_attention"):
+            out = kv_cache.native_attention(q, k, v, attn_mask).transpose(1, 2).reshape(b, t, -1)
+            if self.attn_sub_norm is not None:
+                out = self.attn_sub_norm(out)
+            return self.wo(out)
         is_incremental = False
         if kv_cache is not None:
             # cache には複製前の KV を入れる (メモリ節約)。cache 済み分は全て過去
@@ -687,10 +695,16 @@ class Block(nn.Module):
         kv_cache: "_LayerKVCache | None" = None,
         pos_offset: int = 0,
         seg: torch.Tensor | None = None,
+        ssd_state=None,
+        ssd_reset=False,
     ) -> torch.Tensor:
         if self.attn is not None:
             x = x + self.attn(self.attn_norm(x), attn_mask, kv_cache, pos_offset)
         else:
+            if ssd_state is not None:
+                from src.infer.recurrent import ssd_step
+                x = x + ssd_step(self.mixer, self.attn_norm(x), ssd_state, ssd_reset)
+                return x + self.ffn(self.ffn_norm(x))
             if kv_cache is not None:
                 raise NotImplementedError("SSDMixer は KV cache (逐次生成) 未対応")
             x = x + self.mixer(self.attn_norm(x), seg)
@@ -757,7 +771,10 @@ class CrossAttention(nn.Module):
         v = self._heads(self.wv(kvn))
         idx = patch_id[:, :, None, None, None].expand(-1, -1, kq, self.heads, self.head_dim)
         q_byte = q.gather(1, idx)                                         # (B, T, k, H, hd)
-        scores = torch.einsum("btjhd,bthd->btjh", q_byte.float(), k.float()) * self.head_dim ** -0.5
+        # einsum is autocast eligible: .float() alone does not keep this
+        # reduction in FP32 during BF16 training.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            scores = torch.einsum("btjhd,bthd->btjh", q_byte.float(), k.float()) * self.head_dim ** -0.5
         scores = scores.masked_fill(~is_byte[:, :, None, None], -1e9)
         seg = patch_id[:, :, None, None].expand_as(scores)
         peak = scores.new_full((b, n_patch, kq, self.heads), -1e9).scatter_reduce(
@@ -765,7 +782,8 @@ class CrossAttention(nn.Module):
         ).detach()
         w = (scores - peak.gather(1, seg)).exp() * is_byte[:, :, None, None]
         denom = w.new_zeros((b, n_patch, kq, self.heads)).scatter_add(1, seg, w)
-        num = torch.einsum("btjh,bthd->btjhd", w, v.float())
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            num = torch.einsum("btjh,bthd->btjhd", w, v.float())
         out = q.new_zeros((b, n_patch, kq, self.heads, self.head_dim), dtype=torch.float32).scatter_add(
             1, idx, num,
         ) / denom.clamp_min(1e-30).unsqueeze(-1)
@@ -776,14 +794,23 @@ class CrossAttention(nn.Module):
 
         k/v の射影は patch 単位で行ってから byte へ gather する (byte 単位で射影すると T/K 倍の計算)。
         """
-        b, t, _ = x.shape
-        n_patch, kq = kv_patch.shape[1], kv_patch.shape[2]
-        q = self._heads(self.wq(self.norm_q(x)))                          # (B, T, H, hd)
+        return self.forward_per_byte_projected(x, self.project_kv(kv_patch), patch_id)
+
+    def project_kv(self, kv_patch):
+        n_patch, kq = kv_patch.shape[1:3]
         kvn = self.norm_kv(kv_patch).flatten(1, 2)                        # (B, K*k, dim)
+        return (self._heads(self.wk(kvn)).unflatten(1, (n_patch, kq)),
+                self._heads(self.wv(kvn)).unflatten(1, (n_patch, kq)))
+
+    def forward_per_byte_projected(self, x, projected, patch_id):
+        b, t, _ = x.shape
+        kp, vp = projected
+        kq = kp.size(2)
+        q = self._heads(self.wq(self.norm_q(x)))
         idx = patch_id[:, :, None, None, None].expand(-1, -1, kq, self.heads, self.head_dim)
-        k = self._heads(self.wk(kvn)).unflatten(1, (n_patch, kq)).gather(1, idx)  # (B, T, k, H, hd)
-        v = self._heads(self.wv(kvn)).unflatten(1, (n_patch, kq)).gather(1, idx)
-        scores = torch.einsum("bthd,btjhd->bthj", q.float(), k.float()) * self.head_dim ** -0.5
+        k, v = kp.gather(1, idx), vp.gather(1, idx)
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            scores = torch.einsum("bthd,btjhd->bthj", q.float(), k.float()) * self.head_dim ** -0.5
         out = torch.einsum("bthj,btjhd->bthd", scores.softmax(dim=-1).to(v.dtype), v)
         return self._out(out.reshape(b, t, -1))
 
@@ -1678,26 +1705,27 @@ class ArborByteGenerator:
         logits = gen.prefill(prompt_ids)   # 最終位置の next-byte logits (vocab,)
         logits = gen.push(next_id)         # 1 バイト進める
 
-    context が max_bytes に達したら後半半分を残して内部で自動的に作り直す。
-    プロンプト中の EOS (文書の切り替え) はフルフォワードと違い分離しない。
+    Byte KV / Patch KV / SSD state / decoder cross K/V を独立管理する。
+    extend はprefixを捨てず絶対位置と履歴を継続する（再計算窓とは別の意味論）。
     """
 
     def __init__(self, model: ArborModel, *, max_context: int | None = None,
-                 context_policy: str = "error"):
+                 context_policy: str = "error", global_cache: str = "contiguous",
+                 page_size: int = 32, max_global_pages: int = 1024, native_ssd: bool = False):
         if not isinstance(model, ArborModel):
             raise TypeError("ArborByteGenerator は ArborModel 専用")
-        if getattr(model, "has_ssd", False):
-            raise NotImplementedError(
-                "ArborByteGenerator は global_layer_pattern の SSD 層 (逐次 state 生成) 未対応 (実験用 A/B のみ)"
-            )
         self.m = model.eval()
         self.cfg = model.cfg
         self.max_context = model.cfg.max_bytes if max_context is None else int(max_context)
         if not 1 <= self.max_context <= model.cfg.max_bytes:
             raise ValueError("max_context must be in [1, model.max_bytes]")
-        if context_policy not in ("error", "recompute"):
-            raise ValueError("context_policy must be error or recompute")
+        if context_policy not in ("error", "recompute", "extend"):
+            raise ValueError("context_policy must be error, recompute or extend")
         self.context_policy = context_policy
+        if global_cache not in ("contiguous", "paged"):
+            raise ValueError("global_cache must be contiguous or paged")
+        self.global_cache, self.page_size, self.max_global_pages = global_cache, page_size, max_global_pages
+        self.native_ssd = native_ssd
         p = next(model.parameters())
         self.device, self.dtype = p.device, p.dtype
         self._hash_span = max(model.hash_emb.sizes) if model.hash_emb is not None else 1
@@ -1708,7 +1736,10 @@ class ArborByteGenerator:
         self.doc_start = 0
         self.cur_patch: list[int] = []
         self.n_global = 0
-        self.g_caches = [_LayerKVCache(capacity=self.max_context + 1) for _ in self.m.global_layers]
+        from src.infer.recurrent import SSDState
+        self.g_caches = [None if layer.mixer is not None else self._new_global_cache() for layer in self.m.global_layers]
+        self.ssd_states = [SSDState.create(layer.mixer, 1, self.device, self.dtype, self.native_ssd)
+                           if layer.mixer is not None else None for layer in self.m.global_layers]
         self.g_cur: torch.Tensor | None = None  # 現 patch の global 出力 (1, 1, k, dl)
         if self.cfg.patching_mode in ENTROPY_MODES:
             self.lm_caches = [self._new_cache(self.m.entropy_model.attention_window)
@@ -1730,14 +1761,20 @@ class ArborByteGenerator:
         if any(not 0 <= int(token) < self.cfg.vocab_size or int(token) == self.cfg.pad_token_id for token in ids):
             raise ValueError("prefill requires valid non-PAD token IDs")
         ids = self.byte_ids + list(ids)
-        if len(ids) > self.max_context:
+        if len(ids) > self.max_context and self.context_policy != "extend":
             if self.context_policy == "error":
                 raise ValueError("prefill exceeds max_context")
             ids = ids[-self.max_context:]
         return self._parallel_prefill(ids)
 
     def _new_cache(self, window=None):
-        return _LayerKVCache(capacity=self.max_context + 1, window=window)
+        return _LayerKVCache(capacity=0 if self.context_policy == "extend" else self.max_context + 1, window=window)
+
+    def _new_global_cache(self):
+        if self.global_cache == "paged":
+            from src.infer.paged import PagedKVCache
+            return PagedKVCache(self.page_size, self.max_global_pages)
+        return self._new_cache()
 
     def _seed_cache(self, cache, start=0, window=None):
         result = self._new_cache(window)
@@ -1762,7 +1799,7 @@ class ArborByteGenerator:
             x = lm.embed(xids).to(self.dtype)
             lm_caches = []
             for layer in lm.layers:
-                cache = _LayerKVCache(capacity=self.max_context + 1)
+                cache = self._new_cache()
                 x = layer(x, attn_mask=lm._attention_mask(xids), kv_cache=cache)
                 lm_caches.append(self._seed_cache(cache, window=lm.attention_window))
             xn = lm.norm(x)
@@ -1770,8 +1807,8 @@ class ArborByteGenerator:
             ent = -(logp.exp() * logp).sum(-1)
             rest = lm.char_rest_from_hidden(xn)
             self.lm_caches = lm_caches
-            self.prev_entropy = float(ent[0, -1])
-            self.prev_rest = 0.0 if rest is None else float(rest[0, -1])
+            self.prev_entropy = ent[0, -1].clone()
+            self.prev_rest = 0.0 if rest is None else rest[0, -1].clone()
             self.prev_char_h = None
             if cfg.patching_mode == "entropy_char":
                 positions = [i for i, token in enumerate(ids) if _is_utf8_char_start_byte(token - BYTE_OFFSET)]
@@ -1797,10 +1834,10 @@ class ArborByteGenerator:
         queries = None
         self.enc_caches, self.cur_enc = [], []
         for i, layer in enumerate(m.encoder_layers):
-            cache = _LayerKVCache(capacity=self.max_context + 1)
+            cache = self._new_cache()
             h = layer(h, mask, kv_cache=cache)
             self.enc_caches.append(self._seed_cache(cache, self.doc_start, cfg.local_attn_window))
-            self.cur_enc.append(list(h[:, last_patch:].split(1, dim=1)))
+            self.cur_enc.append(list(h[:, last_patch:].clone().split(1, dim=1)))
             queries = m._encoder_cross_attn(i, h, patch_id, valid, n_patch, queries)
         patches = queries.reshape(1, n_patch, -1)
         if m.patch_proj is not None:
@@ -1815,21 +1852,32 @@ class ArborByteGenerator:
         # Retain exactly the keys visible to the next query of the last doc.
         key_doc = F.pad(patch_doc[:, :-1], (1, 0), value=-1)
         keep = (key_doc[0] == patch_doc[0, -1]) | (torch.arange(n_patch, device=self.device) == 0)
+        from src.infer.recurrent import SSDState
+        self.ssd_states = []
         for layer in m.global_layers:
-            cache = _LayerKVCache(capacity=self.max_context + 1)
+            if layer.mixer is not None:
+                state = SSDState.create(layer.mixer, 1, self.device, self.dtype, self.native_ssd)
+                values = [layer(g[:, j:j + 1], ssd_state=state, ssd_reset=new_doc[:, j]) for j in range(n_patch)]
+                g = torch.cat(values, dim=1)
+                self.ssd_states.append(state)
+                self.g_caches.append(None)
+                continue
+            self.ssd_states.append(None)
+            cache = self._new_cache()
             g = layer(g, m._global_mask(patch_doc), kv_cache=cache)
-            saved = self._new_cache()
+            saved = self._new_global_cache()
             saved.append(cache.k[:, :, keep], cache.v[:, :, keep])
             self.g_caches.append(saved)
         g = m.global_to_local(m.global_norm(g)).unflatten(-1, (cfg.cross_attn_k, cfg.local_hidden_size))
-        self.g_cur = g[:, -1:]
+        self.g_cur = g[:, -1:].clone()
+        self._cache_decoder_context()
         self.n_global = n_patch
         self.dec_caches = []
         d = h
         for i, layer in enumerate(m.decoder_layers):
             if i < len(m.decoder_cross_attn):
                 d = d + m.decoder_cross_attn[i].forward_per_byte(d, g, patch_id)
-            cache = _LayerKVCache(capacity=self.max_context + 1)
+            cache = self._new_cache()
             d = layer(d, mask, kv_cache=cache)
             self.dec_caches.append(self._seed_cache(cache, self.doc_start, cfg.local_attn_window))
         self.byte_ids = list(ids)
@@ -1840,7 +1888,7 @@ class ArborByteGenerator:
     def push(self, byte_id: int) -> torch.Tensor:
         if not 0 <= byte_id < self.cfg.vocab_size or byte_id == self.cfg.pad_token_id:
             raise ValueError("push requires a valid non-PAD token ID")
-        if len(self.byte_ids) >= self.max_context:
+        if len(self.byte_ids) >= self.max_context and self.context_policy != "extend":
             if self.context_policy == "error":
                 raise ValueError("push exceeds max_context")
             return self._parallel_prefill((self.byte_ids + [byte_id])[-self.max_context:])
@@ -1858,7 +1906,8 @@ class ArborByteGenerator:
             # Full global masking always exposes position 0 (the shared BOS),
             # not the new document's shifted BOS key. Keep that exact anchor.
             for cache in self.g_caches:
-                cache.retain_first(1)
+                if cache is not None:
+                    cache.retain_first(1)
             self.cur_patch = []
             self.cur_enc = [[] for _ in self.m.encoder_layers]
             self._push_global(self.m.global_bos.view(1, 1, -1), document_bos=True)
@@ -1900,7 +1949,7 @@ class ArborByteGenerator:
         patch_id = torch.zeros((1, 1), dtype=torch.long, device=self.device)
         for i, (layer, cache) in enumerate(zip(self.m.decoder_layers, self.dec_caches)):
             if i < len(self.m.decoder_cross_attn):
-                d = d + self.m.decoder_cross_attn[i].forward_per_byte(d, self.g_cur, patch_id)
+                d = d + self.m.decoder_cross_attn[i].forward_per_byte_projected(d, self.decoder_kv[i], patch_id)
             if window is not None:
                 cache.trim(max(0, window - 1))
             d = layer(d, kv_cache=cache, pos_offset=pos)
@@ -1926,15 +1975,18 @@ class ArborByteGenerator:
         if cfg.patching_mode == "space":
             return (self.byte_ids[-1] - BYTE_OFFSET) in _SPACE_BYTES
         if cfg.patching_mode == "entropy_char":
-            return rise or (
+            return bool(rise) or (
                 m.soft_patch_len > 0 and run >= m.soft_patch_len
                 and _is_utf8_char_start_byte(next_byte_id - BYTE_OFFSET)
             )
-        return self.prev_entropy > cfg.entropy_threshold
+        return bool(self.prev_entropy > cfg.entropy_threshold)
 
     def _push_global(self, g_in: torch.Tensor, *, document_bos: bool = False) -> None:
         g = g_in.to(self.dtype)
-        for layer, cache in zip(self.m.global_layers, self.g_caches):
+        for layer, cache, state in zip(self.m.global_layers, self.g_caches, self.ssd_states):
+            if state is not None:
+                g = layer(g, ssd_state=state, ssd_reset=document_bos or self.n_global == 0)
+                continue
             mask = (
                 torch.tensor([[[[True, False]]]], device=self.device)
                 if document_bos else None
@@ -1945,6 +1997,10 @@ class ArborByteGenerator:
         self.n_global += 1
         out = self.m.global_to_local(self.m.global_norm(g))
         self.g_cur = out.unflatten(-1, (self.cfg.cross_attn_k, self.cfg.local_hidden_size))
+        self._cache_decoder_context()
+
+    def _cache_decoder_context(self):
+        self.decoder_kv = [module.project_kv(self.g_cur) for module in self.m.decoder_cross_attn]
 
     def _commit_patch(self) -> None:
         queries = None
@@ -1970,10 +2026,10 @@ class ArborByteGenerator:
             x = layer(x, kv_cache=cache, pos_offset=pos)
         xn = lm.norm(x)
         logp = F.log_softmax(lm.head(xn).float()[0, -1], dim=-1)
-        self.prev_entropy = float(-(logp.exp() * logp).sum())
+        self.prev_entropy = -(logp.exp() * logp).sum()
         rest = lm.char_rest_from_hidden(xn)
         if rest is not None:
-            self.prev_rest = float(rest[0, -1])
+            self.prev_rest = rest[0, -1]
 
 def build_arbor(
     model_cfg: dict[str, Any], *, load_entropy_weights: bool = True,
