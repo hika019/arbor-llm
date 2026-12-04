@@ -32,7 +32,6 @@ SubLN / ReLU² gated FFN / bias 無し。Embedding・hash n-gram・射影・head
 """
 from __future__ import annotations
 
-import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -125,6 +124,7 @@ class ArborConfig:
     cross_attn_k: int = 2                 # patch あたりの query 数。patch 表現は k * local_hidden_size 次元
     cross_attn_heads: int | None = None   # None は local_num_heads
     decoder_cross_attn_all_layers: bool = True  # False なら decoder の最初の層の前だけ
+    cross_attn_impl: str = "reference"  # reference | chunked (profile before selecting)
     # ---- hash n-gram 埋め込み (直前 n byte の rolling polynomial hash を表引きして byte 埋め込みに足す) ----
     hash_ngram_sizes: tuple[int, ...] = (3, 4, 5, 6, 7, 8)  # 空なら無効
     hash_ngram_vocab: int = 50000         # n ごとの表の行数
@@ -313,17 +313,16 @@ class Attention(nn.Module):
             # なので、新規トークンが 1 個ならマスク無しで全 attend が causal と等価
             is_incremental = kv_cache.size() > 0
             k, v = kv_cache.append(k, v)
-        # 素の causal path (マスク無しの global) は native enable_gqa を使い
-        # K/V の repeat_interleave (帯域 4 倍) を避ける。torch 2.5 の enable_gqa=True は
-        # 過去に compile 併用で flash backward が壊れる報告があったため長らく避けていたが、
-        # 本構成 (bf16 / SDPA flash / static shape) では 200 step soak (bench, NaN無し・
-        # +9% throughput) で確認できたので採用する。WindowMask/密マスク/kv_cache 経路は
-        # 未検証のため従来通り repeat_interleave のままにする。
+        # Native GQA for the existing unmasked path and inference caches.
+        # Keep the compiled training dense/window paths unchanged until their
+        # target-GPU backward performance has also been measured.
         if self.n_kv_heads != self.n_heads:
             n_rep = self.n_heads // self.n_kv_heads
         else:
             n_rep = 1
-        native_gqa = n_rep > 1 and attn_mask is None and not is_incremental
+        native_gqa = n_rep > 1 and not isinstance(attn_mask, WindowMask) and (
+            kv_cache is not None or attn_mask is None
+        )
         use_flex = _is_block_mask(attn_mask)
         if n_rep > 1 and not native_gqa and not use_flex:
             k = k.repeat_interleave(n_rep, dim=1)
@@ -339,11 +338,11 @@ class Attention(nn.Module):
             out = _windowed_sdpa(q, k, v, attn_mask)
         elif attn_mask is not None:
             # 密 bool マスク (eager / CPU): causal 制約はマスク側に織り込み済み
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, enable_gqa=native_gqa)
         elif is_incremental:
             if t != 1:
                 raise ValueError("KV cache への追記は 1 トークンずつ行うこと")
-            out = F.scaled_dot_product_attention(q, k, v)
+            out = F.scaled_dot_product_attention(q, k, v, enable_gqa=native_gqa)
         else:
             out = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal, enable_gqa=native_gqa)
         out = out.transpose(1, 2).reshape(b, t, -1)
@@ -585,7 +584,7 @@ class SSDMixer(nn.Module):
 
     def forward(self, x: torch.Tensor, seg: torch.Tensor | None = None) -> torch.Tensor:
         b, k, d = x.shape
-        h, hkv, dh, c = self.n_heads, self.n_kv_heads, self.head_dim, self.chunk
+        h, hkv, dh = self.n_heads, self.n_kv_heads, self.head_dim
         xc = F.silu(self._causal_conv(x, seg))
         qkv_group = getattr(self, "_fast_qkv_group", None)   # Attention と同じ融合 QKV 経路 (低ビット学習)
         if self.training and qkv_group is not None and qkv_group.training_weight_cache_enabled:
@@ -787,6 +786,33 @@ class CrossAttention(nn.Module):
         scores = torch.einsum("bthd,btjhd->bthj", q.float(), k.float()) * self.head_dim ** -0.5
         out = torch.einsum("bthj,btjhd->bthd", scores.softmax(dim=-1).to(v.dtype), v)
         return self._out(out.reshape(b, t, -1))
+
+    def forward_segments_chunked(self, x, kv, patch_id, is_byte):
+        """Same segmented softmax, one latent query at a time.
+
+        Bounds the FP32 weighted-value temporary by B*T*hidden rather than
+        B*T*k*hidden. No patch-length bound or host boundary extraction.
+        """
+        b, n_patch, kq, _ = x.shape
+        q = self._heads(self.wq(self.norm_q(x)))
+        kvn = self.norm_kv(kv)
+        k, v = self._heads(self.wk(kvn)), self._heads(self.wv(kvn))
+        seg = patch_id[:, :, None].expand(-1, -1, self.heads)
+        idx = seg[:, :, :, None].expand(-1, -1, -1, self.head_dim)
+        outputs = []
+        for j in range(kq):
+            qb = q[:, :, j].gather(1, idx)
+            scores = (qb.float() * k.float()).sum(-1) * self.head_dim ** -0.5
+            scores = scores.masked_fill(~is_byte[:, :, None], -1e9)
+            peak = scores.new_full((b, n_patch, self.heads), -1e9).scatter_reduce(
+                1, seg, scores, reduce="amax", include_self=True).detach()
+            w = (scores - peak.gather(1, seg)).exp() * is_byte[:, :, None]
+            denom = w.new_zeros((b, n_patch, self.heads)).scatter_add(1, seg, w)
+            num = w[:, :, :, None] * v.float()
+            out = num.new_zeros((b, n_patch, self.heads, self.head_dim)).scatter_add(1, idx, num)
+            outputs.append(out / denom.clamp_min(1e-30)[:, :, :, None])
+        out = torch.stack(outputs, dim=2).to(v.dtype).flatten(-2)
+        return self._out(out)
 
 
 def _wrap_int64(v: int) -> int:
@@ -1202,33 +1228,91 @@ def compute_patch_starts(
 
 # ------------------------------------------------------------------ KV cache
 class _LayerKVCache:
-    """1 層分の KV cache (複製前の n_kv_heads で保持)."""
+    """Preallocated native-head KV; mirrored ring storage for a fixed window.
 
-    def __init__(self) -> None:
-        self.k: torch.Tensor | None = None
-        self.v: torch.Tensor | None = None
+    Unbounded caches grow geometrically only when no capacity was supplied.
+    Window append writes at most the new tokens twice, never the retained prefix.
+    """
+
+    def __init__(self, capacity: int = 0, window: int | None = None) -> None:
+        if capacity < 0 or (window is not None and window < 1):
+            raise ValueError("invalid KV capacity/window")
+        self.capacity = max(capacity, window or 0)
+        self.fixed_capacity = capacity > 0 and window is None
+        self.window = window
+        self._k = self._v = None
+        self._n = self._start = 0
+
+    @property
+    def k(self):
+        return None if self._n == 0 else self._k[:, :, self._start:self._start + self._n]
+
+    @property
+    def v(self):
+        return None if self._n == 0 else self._v[:, :, self._start:self._start + self._n]
 
     def size(self) -> int:
-        return 0 if self.k is None else self.k.size(2)
+        return self._n
 
     def append(self, k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.k is None:
-            self.k, self.v = k, v
+        if k.shape != v.shape:
+            raise ValueError("KV shapes must match")
+        t = k.size(2)
+        if t == 0:
+            return (k, v) if self._n == 0 else (self.k, self.v)
+        if self.window is not None:
+            w = self.window
+            if self._k is None:
+                shape = (*k.shape[:2], 2 * w, k.size(3))
+                self._k, self._v = k.new_empty(shape), v.new_empty(shape)
+            # Used for byte decode. A bulk seed keeps the last W positions.
+            if t >= w:
+                k, v, t = k[:, :, -w:], v[:, :, -w:], w
+                self._n = self._start = 0
+            end = (self._start + self._n) % w
+            for offset, count in ((0, min(t, w - end)), (min(t, w - end), max(0, t - (w - end)))):
+                if not count:
+                    continue
+                pos = (end + offset) % w
+                self._k[:, :, pos:pos + count].copy_(k[:, :, offset:offset + count])
+                self._v[:, :, pos:pos + count].copy_(v[:, :, offset:offset + count])
+                self._k[:, :, pos + w:pos + w + count].copy_(k[:, :, offset:offset + count])
+                self._v[:, :, pos + w:pos + w + count].copy_(v[:, :, offset:offset + count])
+            overflow = max(0, self._n + t - w)
+            self._start = (self._start + overflow) % w
+            self._n = min(w, self._n + t)
         else:
-            self.k = torch.cat((self.k, k), dim=2)
-            self.v = torch.cat((self.v, v), dim=2)
+            needed = self._start + self._n + t
+            if self.fixed_capacity and needed > self.capacity:
+                raise ValueError("KV cache capacity exceeded")
+            if self._k is None or needed > self.capacity:
+                if not self.fixed_capacity:
+                    self.capacity = max(16, needed, 2 * self.capacity)
+                shape = (*k.shape[:2], self.capacity, k.size(3))
+                new_k, new_v = k.new_empty(shape), v.new_empty(shape)
+                if self._n:
+                    new_k[:, :, :self._n].copy_(self.k)
+                    new_v[:, :, :self._n].copy_(self.v)
+                self._k, self._v, self._start = new_k, new_v, 0
+            end = self._start + self._n
+            self._k[:, :, end:end + t].copy_(k)
+            self._v[:, :, end:end + t].copy_(v)
+            self._n += t
         return self.k, self.v
 
     def trim(self, max_tokens: int) -> None:
         if max_tokens < 0:
             raise ValueError("max_tokens must be >= 0")
-        if max_tokens == 0:
-            self.k = self.v = None
-            return
-        if self.k is None or self.k.size(2) <= max_tokens:
-            return
-        self.k = self.k[:, :, -max_tokens:].contiguous()
-        self.v = self.v[:, :, -max_tokens:].contiguous()
+        removed = max(0, self._n - max_tokens)
+        self._start += removed
+        if self.window is not None:
+            self._start %= self.window
+        self._n -= removed
+        if not self._n:
+            self._start = 0
+
+    def retain_first(self, count: int) -> None:
+        self._n = min(count, self._n)
 
 
 # -------------------------------------------------------------------- model
@@ -1244,6 +1328,8 @@ class ArborModel(nn.Module):
             )
         if cfg.cross_attn_k < 1:
             raise ValueError(f"cross_attn_k must be >= 1, got {cfg.cross_attn_k}")
+        if cfg.cross_attn_impl not in ("reference", "chunked"):
+            raise ValueError("cross_attn_impl must be reference or chunked")
         if cfg.local_attn_window is not None and cfg.local_attn_window <= 0:
             raise ValueError(f"local_attn_window must be positive or None, got {cfg.local_attn_window}")
         if cfg.num_local_encoder_layers < 1 or cfg.num_local_decoder_layers < 1:
@@ -1480,7 +1566,9 @@ class ArborModel(nn.Module):
             )
             pooled = pooled.masked_fill(torch.isneginf(pooled), 0.0)
             queries = self.patch_query_proj(pooled).unflatten(-1, (self.cfg.cross_attn_k, dl))
-        return queries + self.encoder_cross_attn[layer_idx].forward_segments(queries, h, patch_id, is_byte)
+        module = self.encoder_cross_attn[layer_idx]
+        fn = module.forward_segments_chunked if self.cfg.cross_attn_impl == "chunked" else module.forward_segments
+        return queries + fn(queries, h, patch_id, is_byte)
 
     def _run_global(
         self, patches: torch.Tensor, attn_mask: "torch.Tensor | None", patch_doc: torch.Tensor,
@@ -1594,7 +1682,8 @@ class ArborByteGenerator:
     プロンプト中の EOS (文書の切り替え) はフルフォワードと違い分離しない。
     """
 
-    def __init__(self, model: ArborModel):
+    def __init__(self, model: ArborModel, *, max_context: int | None = None,
+                 context_policy: str = "error"):
         if not isinstance(model, ArborModel):
             raise TypeError("ArborByteGenerator は ArborModel 専用")
         if getattr(model, "has_ssd", False):
@@ -1603,6 +1692,12 @@ class ArborByteGenerator:
             )
         self.m = model.eval()
         self.cfg = model.cfg
+        self.max_context = model.cfg.max_bytes if max_context is None else int(max_context)
+        if not 1 <= self.max_context <= model.cfg.max_bytes:
+            raise ValueError("max_context must be in [1, model.max_bytes]")
+        if context_policy not in ("error", "recompute"):
+            raise ValueError("context_policy must be error or recompute")
+        self.context_policy = context_policy
         p = next(model.parameters())
         self.device, self.dtype = p.device, p.dtype
         self._hash_span = max(model.hash_emb.sizes) if model.hash_emb is not None else 1
@@ -1613,15 +1708,16 @@ class ArborByteGenerator:
         self.doc_start = 0
         self.cur_patch: list[int] = []
         self.n_global = 0
-        self.g_caches = [_LayerKVCache() for _ in self.m.global_layers]
+        self.g_caches = [_LayerKVCache(capacity=self.max_context + 1) for _ in self.m.global_layers]
         self.g_cur: torch.Tensor | None = None  # 現 patch の global 出力 (1, 1, k, dl)
         if self.cfg.patching_mode in ENTROPY_MODES:
-            self.lm_caches = [_LayerKVCache() for _ in self.m.entropy_model.layers]
+            self.lm_caches = [self._new_cache(self.m.entropy_model.attention_window)
+                              for _ in self.m.entropy_model.layers]
             self.prev_entropy = 0.0
             self.prev_rest = 0.0  # char_rest head の予測 (直前に読んだ byte の位置)
             self.prev_char_h: float | None = None  # 1 つ前の文字の H (entropy_char)
-        self.enc_caches = [_LayerKVCache() for _ in self.m.encoder_layers]
-        self.dec_caches = [_LayerKVCache() for _ in self.m.decoder_layers]
+        self.enc_caches = [self._new_cache(self.cfg.local_attn_window) for _ in self.m.encoder_layers]
+        self.dec_caches = [self._new_cache(self.cfg.local_attn_window) for _ in self.m.decoder_layers]
         self.cur_enc: list[list[torch.Tensor]] = [[] for _ in self.m.encoder_layers]  # 現 patch の各層出力
         self._push_global(self.m.global_bos.view(1, 1, -1))
 
@@ -1629,17 +1725,125 @@ class ArborByteGenerator:
     def prefill(self, ids: list[int] | torch.Tensor) -> torch.Tensor:
         if isinstance(ids, torch.Tensor):
             ids = ids.flatten().tolist()
-        logits = None
-        for byte_id in ids:
-            logits = self.push(int(byte_id))
-        if logits is None:
+        if not ids:
             raise ValueError("prefill には 1 バイト以上必要")
-        return logits
+        if any(not 0 <= int(token) < self.cfg.vocab_size or int(token) == self.cfg.pad_token_id for token in ids):
+            raise ValueError("prefill requires valid non-PAD token IDs")
+        ids = self.byte_ids + list(ids)
+        if len(ids) > self.max_context:
+            if self.context_policy == "error":
+                raise ValueError("prefill exceeds max_context")
+            ids = ids[-self.max_context:]
+        return self._parallel_prefill(ids)
+
+    def _new_cache(self, window=None):
+        return _LayerKVCache(capacity=self.max_context + 1, window=window)
+
+    def _seed_cache(self, cache, start=0, window=None):
+        result = self._new_cache(window)
+        k, v = cache.k[:, :, start:], cache.v[:, :, start:]
+        if window is not None:
+            k, v = k[:, :, -window:], v[:, :, -window:]
+        if k.size(2):
+            result.append(k, v)
+        return result
+
+    def _parallel_prefill(self, ids: list[int]) -> torch.Tensor:
+        """Parallel byte layers, segmented aggregation, then parallel global/decoder.
+
+        Repeated prefill calls recompute the logical prefix; ordinary push never
+        replays it. Only the last patch remains open for subsequent byte decode.
+        """
+        m, cfg = self.m, self.cfg
+        xids = torch.tensor([ids], dtype=torch.long, device=self.device)
+        ent = rest = None
+        if cfg.patching_mode in ENTROPY_MODES:
+            lm = m.entropy_model
+            x = lm.embed(xids).to(self.dtype)
+            lm_caches = []
+            for layer in lm.layers:
+                cache = _LayerKVCache(capacity=self.max_context + 1)
+                x = layer(x, attn_mask=lm._attention_mask(xids), kv_cache=cache)
+                lm_caches.append(self._seed_cache(cache, window=lm.attention_window))
+            xn = lm.norm(x)
+            logp = F.log_softmax(lm.head(xn).float(), dim=-1)
+            ent = -(logp.exp() * logp).sum(-1)
+            rest = lm.char_rest_from_hidden(xn)
+            self.lm_caches = lm_caches
+            self.prev_entropy = float(ent[0, -1])
+            self.prev_rest = 0.0 if rest is None else float(rest[0, -1])
+            self.prev_char_h = None
+            if cfg.patching_mode == "entropy_char":
+                positions = [i for i, token in enumerate(ids) if _is_utf8_char_start_byte(token - BYTE_OFFSET)]
+                if positions and positions[-1] > 0:
+                    p = positions[-1]
+                    byte = ids[p] - BYTE_OFFSET
+                    self.prev_char_h = float(ent[0, p - 1])
+                    if 0xC2 <= byte <= 0xF4:
+                        self.prev_char_h += float(ent[0, p])
+                    if cfg.entropy_char_rest and 0xE0 <= byte <= 0xF4:
+                        self.prev_char_h += float(rest[0, p])
+        starts = compute_patch_starts(xids, cfg.patching_mode, m.min_patch_len, m.max_patch_len,
+                                      entropy_values=ent, rest_values=rest,
+                                      threshold=cfg.entropy_threshold, eos_token_id=cfg.eos_token_id)
+        patch_id = starts.long().cumsum(1) - 1
+        n_patch = int(patch_id[0, -1]) + 1
+        last_patch = int(torch.nonzero(starts[0])[-1])
+        doc = m._byte_doc_ids(xids)
+        self.doc_start = max([0] + [i + 1 for i, t in enumerate(ids[:-1]) if t == cfg.eos_token_id])
+        valid = torch.ones_like(starts)
+        mask = m._byte_attn_mask(xids, doc)
+        h = m.embed(xids, doc).to(self.dtype)
+        queries = None
+        self.enc_caches, self.cur_enc = [], []
+        for i, layer in enumerate(m.encoder_layers):
+            cache = _LayerKVCache(capacity=self.max_context + 1)
+            h = layer(h, mask, kv_cache=cache)
+            self.enc_caches.append(self._seed_cache(cache, self.doc_start, cfg.local_attn_window))
+            self.cur_enc.append(list(h[:, last_patch:].split(1, dim=1)))
+            queries = m._encoder_cross_attn(i, h, patch_id, valid, n_patch, queries)
+        patches = queries.reshape(1, n_patch, -1)
+        if m.patch_proj is not None:
+            patches = m.patch_proj(patches)
+        patch_pos = torch.nonzero(starts[0]).flatten()
+        patch_doc = doc[:, patch_pos]
+        bos = m.global_bos.to(patches.dtype).expand(1, 1, -1)
+        g = torch.cat((bos, patches[:, :-1]), dim=1)
+        new_doc = F.pad(patch_doc[:, 1:] != patch_doc[:, :-1], (1, 0), value=True)
+        g = torch.where(new_doc.unsqueeze(-1), bos, g)
+        self.g_caches = []
+        # Retain exactly the keys visible to the next query of the last doc.
+        key_doc = F.pad(patch_doc[:, :-1], (1, 0), value=-1)
+        keep = (key_doc[0] == patch_doc[0, -1]) | (torch.arange(n_patch, device=self.device) == 0)
+        for layer in m.global_layers:
+            cache = _LayerKVCache(capacity=self.max_context + 1)
+            g = layer(g, m._global_mask(patch_doc), kv_cache=cache)
+            saved = self._new_cache()
+            saved.append(cache.k[:, :, keep], cache.v[:, :, keep])
+            self.g_caches.append(saved)
+        g = m.global_to_local(m.global_norm(g)).unflatten(-1, (cfg.cross_attn_k, cfg.local_hidden_size))
+        self.g_cur = g[:, -1:]
+        self.n_global = n_patch
+        self.dec_caches = []
+        d = h
+        for i, layer in enumerate(m.decoder_layers):
+            if i < len(m.decoder_cross_attn):
+                d = d + m.decoder_cross_attn[i].forward_per_byte(d, g, patch_id)
+            cache = _LayerKVCache(capacity=self.max_context + 1)
+            d = layer(d, mask, kv_cache=cache)
+            self.dec_caches.append(self._seed_cache(cache, self.doc_start, cfg.local_attn_window))
+        self.byte_ids = list(ids)
+        self.cur_patch = ids[last_patch:]
+        return m.head(m.head_norm(d[:, -1:]))[0, -1]
 
     @torch.inference_mode()
     def push(self, byte_id: int) -> torch.Tensor:
-        if len(self.byte_ids) >= self.cfg.max_bytes:
-            self._rebuild(keep=self.cfg.max_bytes // 2)
+        if not 0 <= byte_id < self.cfg.vocab_size or byte_id == self.cfg.pad_token_id:
+            raise ValueError("push requires a valid non-PAD token ID")
+        if len(self.byte_ids) >= self.max_context:
+            if self.context_policy == "error":
+                raise ValueError("push exceeds max_context")
+            return self._parallel_prefill((self.byte_ids + [byte_id])[-self.max_context:])
         return self._append_byte(byte_id)
 
     def _append_byte(self, byte_id: int) -> torch.Tensor:
@@ -1649,13 +1853,12 @@ class ArborByteGenerator:
             # paths. ByteLM deliberately retains the lane history, as it does
             # in boundary_entropy and PatchPacker (TRAIN-04).
             self.doc_start = len(self.byte_ids)
-            self.enc_caches = [_LayerKVCache() for _ in self.m.encoder_layers]
-            self.dec_caches = [_LayerKVCache() for _ in self.m.decoder_layers]
+            self.enc_caches = [self._new_cache(self.cfg.local_attn_window) for _ in self.m.encoder_layers]
+            self.dec_caches = [self._new_cache(self.cfg.local_attn_window) for _ in self.m.decoder_layers]
             # Full global masking always exposes position 0 (the shared BOS),
             # not the new document's shifted BOS key. Keep that exact anchor.
             for cache in self.g_caches:
-                cache.k = cache.k[:, :, :1].contiguous()
-                cache.v = cache.v[:, :, :1].contiguous()
+                cache.retain_first(1)
             self.cur_patch = []
             self.cur_enc = [[] for _ in self.m.encoder_layers]
             self._push_global(self.m.global_bos.view(1, 1, -1), document_bos=True)
@@ -1738,8 +1941,7 @@ class ArborByteGenerator:
             )
             g = layer(g, attn_mask=mask, kv_cache=cache, pos_offset=self.n_global)
             if document_bos:
-                cache.k = cache.k[:, :, :1].contiguous()
-                cache.v = cache.v[:, :, :1].contiguous()
+                cache.retain_first(1)
         self.n_global += 1
         out = self.m.global_to_local(self.m.global_norm(g))
         self.g_cur = out.unflatten(-1, (self.cfg.cross_attn_k, self.cfg.local_hidden_size))
@@ -1772,13 +1974,6 @@ class ArborByteGenerator:
         rest = lm.char_rest_from_hidden(xn)
         if rest is not None:
             self.prev_rest = float(rest[0, -1])
-
-    def _rebuild(self, keep: int) -> None:
-        tail = self.byte_ids[-keep:]
-        self.reset()
-        for byte_id in tail:
-            self._append_byte(byte_id)
-
 
 def build_arbor(
     model_cfg: dict[str, Any], *, load_entropy_weights: bool = True,

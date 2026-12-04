@@ -24,12 +24,13 @@ _ARBOR_FIELDS = (
     "vocab_size", "patch_size", "max_bytes",
     "patching_mode", "min_patch_len", "max_patch_len",
     "entropy_threshold", "entropy_model",
+    "entropy_char_rest", "activation_precision", "eos_token_id", "pad_token_id",
     "hidden_size", "num_heads", "num_kv_heads", "intermediate_size",
     "num_hidden_layers",
     "local_hidden_size", "local_num_heads", "local_num_kv_heads",
     "local_intermediate_size", "num_local_encoder_layers", "num_local_decoder_layers",
     "local_attn_window", "local_bitnet", "seq_patches",
-    "cross_attn_k", "cross_attn_heads", "decoder_cross_attn_all_layers",
+    "cross_attn_k", "cross_attn_heads", "decoder_cross_attn_all_layers", "cross_attn_impl",
     "hash_ngram_sizes", "hash_ngram_vocab",
     "rope_theta", "rope_theta_global", "rope_theta_local", "norm_eps", "bitnet",
 )
@@ -38,6 +39,7 @@ _ARBOR_DEFAULTS = dict(
     vocab_size=260, patch_size=16, max_bytes=2048,
     patching_mode="static", min_patch_len=2, max_patch_len=16,
     entropy_threshold=1.5, entropy_model=None,
+    entropy_char_rest=False, activation_precision="int8", eos_token_id=2, pad_token_id=3,
     hidden_size=2048, num_heads=16, num_kv_heads=4, intermediate_size=5632,
     num_hidden_layers=20,
     local_hidden_size=768, local_num_heads=12, local_num_kv_heads=12,
@@ -45,6 +47,7 @@ _ARBOR_DEFAULTS = dict(
     num_local_decoder_layers=2,
     local_attn_window=None, local_bitnet=None, seq_patches=128,
     cross_attn_k=2, cross_attn_heads=None, decoder_cross_attn_all_layers=True,
+    cross_attn_impl="reference",
     hash_ngram_sizes=(3, 4, 5, 6, 7, 8), hash_ngram_vocab=50000,
     rope_theta=500000.0, rope_theta_global=None, rope_theta_local=None,
     norm_eps=1e-5, bitnet=True,
@@ -124,11 +127,36 @@ class ArborForCausalLM(PreTrainedModel, GenerationMixin):
         labels: torch.LongTensor | None = None,
         **kwargs,
     ) -> CausalLMOutput:
-        logits = self.model(input_ids).logits
+        if attention_mask is None:
+            attention_mask = input_ids != self.model.cfg.pad_token_id
+        if attention_mask.shape != input_ids.shape or not bool(
+            ((attention_mask == 0) | (attention_mask == 1)).all()
+        ):
+            raise ValueError("attention_mask must be a binary tensor matching input_ids")
+        mask = attention_mask.bool()
+        # Remove edge padding so absolute/patch positions and entropy context
+        # match a single unpadded request, including left-padded batches.
+        rows = []
+        for row, valid in zip(input_ids, mask):
+            positions = torch.nonzero(valid).flatten()
+            if positions.numel() == 0:
+                rows.append(self.model.head.weight.new_zeros((1, row.numel(), self.model.cfg.vocab_size))
+                            + self.model.head.weight.sum() * 0)
+                continue
+            start, end = int(positions[0]), int(positions[-1]) + 1
+            if end - start != positions.numel():
+                raise ValueError("attention_mask holes are unsupported; use contiguous left/right padding")
+            values = self.model(row[None, start:end]).logits
+            rows.append(torch.nn.functional.pad(values, (0, 0, start, row.numel() - end)))
+        logits = torch.cat(rows, dim=0)
         loss = None
         if labels is not None:
             shift_logits = logits[:, :-1].flatten(0, 1).float()
-            shift_labels = labels[:, 1:].flatten()
+            shift_labels = labels[:, 1:].clone()
+            shift_labels.masked_fill_(~(mask[:, :-1] & mask[:, 1:]), -100)
+            shift_labels = shift_labels.flatten()
+            if not bool((shift_labels != -100).any()):
+                return CausalLMOutput(loss=logits.sum() * 0, logits=logits)
             loss = torch.nn.functional.cross_entropy(
                 shift_logits, shift_labels, ignore_index=-100
             )
@@ -136,7 +164,7 @@ class ArborForCausalLM(PreTrainedModel, GenerationMixin):
 
     def prepare_inputs_for_generation(self, input_ids, **kwargs):
         # KV cache 無し: 常に全系列を渡す
-        return {"input_ids": input_ids}
+        return {"input_ids": input_ids, "attention_mask": kwargs.get("attention_mask")}
 
     def can_generate(self) -> bool:
         return True

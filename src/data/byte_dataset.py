@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import mmap
+import copy
+import hashlib
 import os
 import itertools
 import random
@@ -41,6 +43,67 @@ class _ResumeState:
 _ARROW_THREADS = int(os.environ.get("ARBOR_ARROW_THREADS", "2"))
 # parquet source の読み出し単位 (行)。row group 丸ごと読みを避けて host RAM を抑える
 _PARQUET_BATCH_ROWS = 256
+
+
+class StatefulShuffle:
+    """Bounded row shuffle with explicit buffer, RNG and upstream cursor state.
+
+    Unlike HF's shuffle state, this state includes every prefetched row. Column
+    transforms belong upstream; no whole-dataset materialization is required.
+    """
+    def __init__(self, source, buffer_size: int, seed: int):
+        if buffer_size < 1:
+            raise ValueError("shuffle buffer_size must be positive")
+        self.source, self.buffer_size, self.seed = source, buffer_size, seed
+        self.epoch = int(getattr(source, "epoch", 0))
+        self.buffer = []
+        self.rng = random.Random(seed + self.epoch)
+        self.exhausted = False
+
+    def __iter__(self):
+        it = iter(self.source)
+        while not self.exhausted and len(self.buffer) < self.buffer_size:
+            try:
+                self.buffer.append(next(it))
+            except StopIteration:
+                self.exhausted = True
+        while self.buffer:
+            idx = self.rng.randrange(len(self.buffer))
+            row = self.buffer[idx]
+            try:
+                if self.exhausted:
+                    raise StopIteration
+                self.buffer[idx] = next(it)
+            except StopIteration:
+                self.exhausted = True
+                self.buffer.pop(idx)
+            yield row
+
+    def state_dict(self):
+        if not hasattr(self.source, "state_dict"):
+            raise RuntimeError("stateful shuffle requires an upstream state_dict cursor")
+        return copy.deepcopy(dict(buffer=self.buffer, rng=self.rng.getstate(),
+                                  source=self.source.state_dict(), epoch=self.epoch,
+                                  exhausted=self.exhausted, buffer_size=self.buffer_size))
+
+    def load_state_dict(self, state):
+        if state["buffer_size"] != self.buffer_size:
+            raise ValueError("shuffle buffer_size mismatch")
+        self.epoch = state["epoch"]
+        if hasattr(self.source, "set_epoch"):
+            self.source.set_epoch(self.epoch)
+        self.source.load_state_dict(copy.deepcopy(state["source"]))
+        self.buffer = copy.deepcopy(state["buffer"])
+        self.rng.setstate(state["rng"])
+        self.exhausted = state["exhausted"]
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+        if hasattr(self.source, "set_epoch"):
+            self.source.set_epoch(epoch)
+        self.buffer = []
+        self.exhausted = False
+        self.rng = random.Random(self.seed + epoch)
 
 
 def _load_hf_streaming(path: str, name: str | None, split: str | None, spec: dict):
@@ -131,7 +194,8 @@ class ByteStreamDataset(IterableDataset):
                  sft_loss_on: str = "completion",
                  sft_add_eos: bool = True,
                  contiguous: bool = False,
-                 exclude_doc_hashes: frozenset[bytes] | None = None) -> None:
+                 exclude_doc_hashes: frozenset[bytes] | None = None,
+                 resume_mode: str = "best_effort") -> None:
         """byte_offset: バイト値 b を token id (b + offset) に写す.
 
         BLT は 0..3 を BOE/BOS/EOS/BPE の特殊 ID として使い, 生バイトは
@@ -179,12 +243,47 @@ class ByteStreamDataset(IterableDataset):
         # 複数 source の open と初回充填 (shuffle buffer) を並列化する
         self.parallel_source_init = True
         self._state = _ResumeState()
+        if resume_mode not in ("exact", "best_effort"):
+            raise ValueError("data.resume_mode must be exact or best_effort")
+        self.resume_mode = resume_mode
+        if resume_mode == "exact":
+            # Concurrent first-row prefetch lives in an itertools.chain and
+            # would otherwise be outside the serializable upstream cursor.
+            self.parallel_source_init = False
+        self.resume_manifest = dict(source=self.source, sources=self.sources, revision=self.revision,
+                                    context_length=context_length, packing=packing, contiguous=contiguous,
+                                    seed=seed, shuffle_buffer=shuffle_buffer, byte_offset=byte_offset,
+                                    eos=eos_token_id, pad=pad_token_id,
+                                    exclude_doc_hashes=sorted(h.hex() for h in self.exclude_doc_hashes))
+        if resume_mode == "exact":
+            if packing == "sft":
+                raise ValueError("exact resume is not supported for SFT")
+            if self.source and self.source.startswith("file:"):
+                path = Path(self.source[5:]).expanduser()
+                with path.open("rb") as stream:
+                    self.resume_manifest["file_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            else:
+                import re
+                specs = self.sources or [{"revision": self.revision}]
+                if any(not re.fullmatch(r"[0-9a-fA-F]{40}", s.get("revision") or "") for s in specs):
+                    raise ValueError("exact resume requires immutable 40-hex dataset revisions for every source")
+                if any(s.get("data_files") or s.get("prepare") for s in specs):
+                    raise ValueError("exact resume requires repository snapshots or file: data; external data_files are not fingerprinted")
 
     # --- state_dict: 学習ループから保存/復元される -----------------------
     def state_dict(self) -> dict[str, Any]:
-        return self._state.__dict__.copy()
+        state = copy.deepcopy(self._state.__dict__)
+        state["resume_contract"] = dict(mode=self.resume_mode, manifest=copy.deepcopy(self.resume_manifest))
+        return state
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
+        state = copy.deepcopy(state)
+        contract = state.pop("resume_contract", None)
+        if self.resume_mode == "exact" and (
+            contract is None or contract.get("mode") != "exact"
+            or contract.get("manifest") != self.resume_manifest
+        ):
+            raise ValueError("exact resume data manifest mismatch or legacy checkpoint")
         self._state = _ResumeState(**state)
 
     # --- iterator: 1 サンプル = context_length+1 バイト ------------------
@@ -297,7 +396,8 @@ class ByteStreamDataset(IterableDataset):
         for s in specs:
             ds = _load_hf_streaming(s["path"], s.get("name"), s.get("split", self.split), s)
             if self.shuffle_buffer > 0:
-                ds = ds.shuffle(buffer_size=self.shuffle_buffer, seed=self.seed)
+                ds = (StatefulShuffle(ds, self.shuffle_buffer, self.seed) if self.resume_mode == "exact"
+                      else ds.shuffle(buffer_size=self.shuffle_buffer, seed=self.seed))
             streams.append(ds)
         iters = [iter(ds) for ds in streams]
         fmts = [s.get("sft_format", "messages") for s in specs]
@@ -352,7 +452,8 @@ class ByteStreamDataset(IterableDataset):
                 self.revision, self.skip_samples,
             )
             if self.shuffle_buffer > 0:
-                ds = ds.shuffle(buffer_size=self.shuffle_buffer, seed=self.seed)
+                ds = (StatefulShuffle(ds, self.shuffle_buffer, self.seed) if self.resume_mode == "exact"
+                      else ds.shuffle(buffer_size=self.shuffle_buffer, seed=self.seed))
             return ds
 
         from datasets import interleave_datasets
@@ -378,7 +479,8 @@ class ByteStreamDataset(IterableDataset):
         if self.shuffle_buffer > 0:
             # source ごとに shuffle すると buffer_size * source数 の行を保持し、
             # WSL の小さめの RAM 上限では OOM になりやすい。混合後に一度だけ shuffle する。
-            ds = ds.shuffle(buffer_size=self.shuffle_buffer, seed=self.seed)
+            ds = (StatefulShuffle(ds, self.shuffle_buffer, self.seed) if self.resume_mode == "exact"
+                      else ds.shuffle(buffer_size=self.shuffle_buffer, seed=self.seed))
         return ds
 
     def _build_hf_source_streams(self):
@@ -431,7 +533,8 @@ class ByteStreamDataset(IterableDataset):
             if self.shuffle_buffer > 0:
                 # Divide the configured buffer across sources to avoid multiplying memory use.
                 per_source_buffer = max(1, self.shuffle_buffer // max(len(specs), 1))
-                ds = ds.shuffle(buffer_size=per_source_buffer, seed=self.seed + idx)
+                ds = (StatefulShuffle(ds, per_source_buffer, self.seed + idx) if self.resume_mode == "exact"
+                      else ds.shuffle(buffer_size=per_source_buffer, seed=self.seed + idx))
             return ds
 
         # source を開く処理 (Hub のファイル一覧解決。大きい repo は 30s 超) は
@@ -454,13 +557,18 @@ class ByteStreamDataset(IterableDataset):
             ds = self._build_hf_stream()
         except ImportError as e:
             raise RuntimeError("`datasets` が必要 (pip install datasets)") from e
+        if self.resume_mode == "exact" and (
+            not hasattr(ds, "state_dict") or not hasattr(ds, "load_state_dict")
+        ):
+            raise ValueError("exact resume requires a stateful upstream stream")
 
         block = self.context_length + 1
         off = self.byte_offset
 
         # 正確 resume: datasets の state_dict API でストリーム位置を復元する
         # (旧来の「最初から流し直して skip」はデータ量に比例して遅い)。
-        # 注意: shuffle バッファの中身は復元されない (datasets の仕様)。
+        # exact: StatefulShuffle includes buffer/RNG. best_effort: HF shuffle
+        # still cannot restore its buffer; preserve the legacy ordering policy.
         hf_state = self._state.extra.get("hf_state")
         ring = bytearray(self._state.extra.get("ring", b""))
         skip = 0
@@ -506,6 +614,10 @@ class ByteStreamDataset(IterableDataset):
             raise RuntimeError("`datasets` が必要 (pip install datasets)") from e
 
         source_count = len(streams)
+        if self.resume_mode == "exact" and any(
+            not hasattr(s, "state_dict") or not hasattr(s, "load_state_dict") for s in streams
+        ):
+            raise ValueError("exact resume requires stateful upstream streams")
         document_stream_states = list(
             self._state.extra.get("document_stream_states", [None for _ in range(source_count)])
         )
@@ -768,14 +880,14 @@ class ByteStreamDataset(IterableDataset):
         path = Path(path_str).expanduser()
         if not path.is_file():
             raise FileNotFoundError(path)
-        block = self.context_length + 1
+        block = self.context_length + (0 if self.contiguous else 1)
         # byte_offset is exact for in-process local iteration. If it is missing
         # (for example a parent DataLoader tracking worker output), fall back to
         # samples_emitted-based skipping.
         skip = self._state.samples_emitted if self._state.byte_offset == 0 else 0
 
         off = self.byte_offset
-        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ) as mm:
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
             size = len(mm)
             if size < block:
                 raise ValueError(f"file too small: {size} < {block}")
@@ -789,6 +901,11 @@ class ByteStreamDataset(IterableDataset):
                 self._state.byte_offset = cursor
                 if skip > 0:
                     skip -= 1
+                    continue
+                if self.contiguous:
+                    self._state.samples_emitted += 1
+                    yield {"input_ids": torch.frombuffer(bytearray(chunk), dtype=torch.uint8).long() + off,
+                           "source_id": torch.tensor(0)}
                     continue
                 ids = torch.frombuffer(bytearray(chunk[:-1]), dtype=torch.uint8).long() + off
                 tgt = torch.frombuffer(bytearray(chunk[1:]), dtype=torch.uint8).long() + off
@@ -859,9 +976,12 @@ def build_byte_dataloader(
         sft_add_eos=cfg.get("sft_add_eos", True),
         contiguous=cfg.get("contiguous", False),
         exclude_doc_hashes=exclude_doc_hashes,
+        resume_mode=cfg.get("resume_mode", "best_effort"),
     )
     ds.verbose = split == "train"
     num_workers = cfg.get("num_workers", 4)
+    if cfg.get("resume_mode") == "exact" and num_workers != 0:
+        raise ValueError("exact resume requires num_workers=0 (worker prefetch state is not captured)")
     if num_workers > 1 and not cfg.get("allow_multi_worker_iterable", False):
         raise ValueError(
             "ByteStreamDataset is resumable only with num_workers <= 1. "

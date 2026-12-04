@@ -38,6 +38,11 @@ class ArborByteTokenizer(PreTrainedTokenizer):
     def _tokenize(self, text: str) -> list[str]:
         return [f"<0x{b:02X}>" for b in text.encode("utf-8")]
 
+    def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1=None):
+        # Byte tokenizer never inserts CLS/SEP/BOS implicitly. Spell this out
+        # rather than inheriting a transformers-version-dependent default.
+        return list(token_ids_0) + ([] if token_ids_1 is None else list(token_ids_1))
+
     def _convert_token_to_id(self, token: str) -> int:
         return self._token_to_id.get(token, self._token_to_id["<pad>"])
 

@@ -6,6 +6,11 @@ datasets==4.8.5
 zstandard>=0.22
 pyarrow==25.0.1
 nvidia-cuda-nvcc==13.0.*; sys_platform != "darwin"
+# nvcc leaves these dependencies unbounded; mixed 13.4 NVVM/CRT generates
+# PTX/stubs that the 13.0 assembler/runtime headers cannot compile.
+nvidia-nvvm==13.0.*; sys_platform != "darwin"
+nvidia-cuda-crt==13.0.*; sys_platform != "darwin"
+nvidia-cuda-runtime==13.0.*; sys_platform != "darwin"
 nvidia-cuda-cccl==13.0.*; sys_platform != "darwin"
 ninja>=1.11
 transformers>=4.45

@@ -283,9 +283,11 @@ class PatchPacker:
     # ------------------------------------------------------------ resume
     def state_dict(self) -> dict[str, Any]:
         def cpu(t: torch.Tensor | None) -> torch.Tensor | None:
-            return None if t is None else t.detach().cpu()
+            return None if t is None else t.detach().cpu().clone()
 
         return {
+            "context_contract": self.context_contract(),
+            "flushed": self.flushed,
             "lanes": {
                 key: {
                     "pending": lane.pending.clone(), "lens": list(lane.lens), "open_len": lane.open_len,
@@ -298,18 +300,32 @@ class PatchPacker:
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
+        if state.get("context_contract", self.context_contract()) != self.context_contract():
+            raise ValueError("patching context/boundary contract mismatch on resume")
+        self.flushed = bool(state.get("flushed", False))
         def dev(t: torch.Tensor | None) -> torch.Tensor | None:
-            return None if t is None else t.to(self.device)
+            return None if t is None else t.to(self.device).clone()
 
         self.lanes = {
             int(key): _Lane(
-                pending=s["pending"], lens=list(s["lens"]), open_len=int(s["open_len"]),
+                pending=s["pending"].clone(), lens=list(s["lens"]), open_len=int(s["open_len"]),
                 lm_state=_map_tensors(s["lm_state"], dev), tail_ids=dev(s["tail_ids"]),
                 tail_ent=dev(s["tail_ent"]), tail_rest=dev(s["tail_rest"]),
             )
             for key, s in state["lanes"].items()
         }
         self.ready_queue = deque(int(k) for k in state["ready_queue"])
+
+    def context_contract(self) -> dict:
+        """The logical context is a continuous source lane, including EOS.
+
+        Packing rows/chunks never reset ByteLM. Its saved keys are unrotated;
+        rebasing RoPE per chunk preserves relative positions and window rules.
+        """
+        return dict(version=1, mode=self.mode, threshold=self.threshold,
+                    min_len=self.min_len, max_len=self.max_len, eos=self.eos, pad=self.pad,
+                    context="source_lane_continuous_including_eos",
+                    seq_patches=self.seq_patches, max_bytes=self.max_bytes)
 
 
 class PrefetchedPacker:

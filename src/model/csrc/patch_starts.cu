@@ -1,6 +1,7 @@
-#include <ATen/cuda/CUDAContext.h>
+#include <ATen/ATen.h>
 #include <c10/cuda/CUDAGuard.h>
-#include <torch/extension.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAStream.h>
 
 namespace {
 
@@ -46,13 +47,13 @@ __global__ void patch_starts_kernel(
 
 }  // namespace
 
-torch::Tensor patch_starts_cuda(
-    torch::Tensor raw, torch::Tensor force, torch::Tensor char_start, int64_t min_len,
+at::Tensor patch_starts_cuda(
+    at::Tensor raw, at::Tensor force, at::Tensor char_start, int64_t min_len,
     int64_t max_len, int64_t soft_len
 ) {
     TORCH_CHECK(raw.is_cuda() && force.is_cuda() && char_start.is_cuda(), "inputs must be CUDA tensors");
-    TORCH_CHECK(raw.scalar_type() == torch::kBool && force.scalar_type() == torch::kBool &&
-                char_start.scalar_type() == torch::kBool, "inputs must be bool");
+    TORCH_CHECK(raw.scalar_type() == at::kBool && force.scalar_type() == at::kBool &&
+                char_start.scalar_type() == at::kBool, "inputs must be bool");
     TORCH_CHECK(raw.dim() == 2, "raw must be rank-2 (B, T)");
     TORCH_CHECK(raw.sizes() == force.sizes() && raw.sizes() == char_start.sizes(), "shape mismatch");
     TORCH_CHECK(raw.is_contiguous() && force.is_contiguous() && char_start.is_contiguous(),
@@ -62,13 +63,13 @@ torch::Tensor patch_starts_cuda(
 
     const auto rows = raw.size(0);
     const auto cols = raw.size(1);
-    auto starts = torch::zeros_like(raw);
+    auto starts = at::zeros_like(raw);
     if (rows == 0 || cols == 0) {
         return starts;
     }
 
     const c10::cuda::CUDAGuard device_guard(raw.device());
-    patch_starts_kernel<<<rows, 1, 0, at::cuda::getCurrentCUDAStream()>>>(
+    patch_starts_kernel<<<rows, 1, 0, c10::cuda::getCurrentCUDAStream()>>>(
         raw.data_ptr<bool>(),
         force.data_ptr<bool>(),
         char_start.data_ptr<bool>(),

@@ -203,11 +203,12 @@ def generate_byte_stream(
     temperature: float = 0.8,
     top_k: int = 0,
     top_p: float = 0.95,
-    max_context: int = 2048,
+    max_context: int | None = None,
     device: torch.device | None = None,
     dtype: torch.dtype = torch.bfloat16,
     seed: int | None = None,
     use_cache: bool = False,
+    context_policy: str = "recompute",
     decode_errors: str | None = None,
     utf8_mask: bool = True,
     stop_on_eos: bool = False,
@@ -241,17 +242,29 @@ def generate_byte_stream(
         generator = torch.Generator(device="cpu").manual_seed(seed)
 
     use_autocast = dtype in (torch.bfloat16, torch.float16)
+    if max_context is None:
+        max_context = model.cfg.max_bytes if isinstance(model, ArborModel) else 2048
+    if max_context < 1 or context_policy not in ("error", "recompute"):
+        raise ValueError("max_context >= 1 and context_policy=error|recompute are required")
+    if isinstance(model, ArborModel):
+        if max_context > model.cfg.max_bytes:
+            raise ValueError("max_context exceeds model.max_bytes")
+    def amp_context():
+        return torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else torch.no_grad()
 
     gen: ArborByteGenerator | None = None
     if use_cache and isinstance(model, ArborModel):
-        gen = ArborByteGenerator(model)
-        last_logits = gen.prefill(ids)
+        gen = ArborByteGenerator(model, max_context=max_context, context_policy=context_policy)
+        with amp_context():
+            last_logits = gen.prefill(ids)
 
     for step_idx in range(max_new_bytes):
         if gen is not None:
             logits = last_logits.float()
         else:
-            window = ids[-(max_context - 1):]
+            if context_policy == "error" and len(ids) > max_context:
+                raise ValueError("generation exceeds max_context")
+            window = ids[-max_context:]
             x = torch.tensor([window], dtype=torch.long, device=device)
             ctx = (
                 torch.autocast(device_type=device.type, dtype=dtype)
@@ -277,8 +290,9 @@ def generate_byte_stream(
         if stop_on_eos and next_id == eos_token_id:
             return  # 応答終端。EOS 自体は yield しない
         ids.append(next_id)
-        if gen is not None:
-            last_logits = gen.push(next_id)
+        if gen is not None and step_idx + 1 < max_new_bytes:
+            with amp_context():
+                last_logits = gen.push(next_id)
         byte = next_id - BYTE_OFFSET
         if utf8_mask:
             utf8_state.push(byte)
@@ -294,11 +308,12 @@ def generate_stream(
     temperature: float = 0.8,
     top_k: int = 0,
     top_p: float = 0.95,
-    max_context: int = 2048,
+    max_context: int | None = None,
     device: torch.device | None = None,
     dtype: torch.dtype = torch.bfloat16,
     seed: int | None = None,
     use_cache: bool = False,
+    context_policy: str = "recompute",
     decode_errors: str = "ignore",
     utf8_mask: bool = True,
     stop_on_eos: bool = False,
@@ -318,6 +333,7 @@ def generate_stream(
         dtype=dtype,
         seed=seed,
         use_cache=use_cache,
+        context_policy=context_policy,
         utf8_mask=utf8_mask,
         stop_on_eos=stop_on_eos,
         eos_token_id=eos_token_id,
@@ -342,7 +358,7 @@ def generate_samples(
     max_new_bytes: int = 120,
     temperature: float = 0.8,
     top_p: float = 0.95,
-    max_context: int = 2048,
+    max_context: int | None = None,
     seed: int | None = 42,
     use_cache: bool = False,
 ) -> list[tuple[str, str]]:
@@ -380,6 +396,8 @@ def main() -> int:
     p.add_argument("--seed", default=None, type=int)
     p.add_argument("--max-context", default=None, type=int,
                    help="推論時に使う最大文脈長。既定は checkpoint の model.max_bytes")
+    p.add_argument("--context-policy", choices=("error", "recompute"), default="recompute",
+                   help="上限超過で停止、または末尾max_context byteを再計算（cache有無で共通）")
     p.add_argument(
         "--decode-errors",
         default="ignore",
@@ -449,6 +467,7 @@ def main() -> int:
                 top_k=args.top_k,
                 top_p=args.top_p,
                 max_context=max_context,
+                context_policy=args.context_policy,
                 seed=args.seed,
                 use_cache=args.cache,
                 utf8_mask=not args.no_utf8_mask,
@@ -469,6 +488,7 @@ def main() -> int:
                 max_new_bytes=args.max_new_bytes, temperature=args.temperature,
                 top_k=args.top_k, top_p=args.top_p,
                 max_context=max_context, seed=args.seed,
+                context_policy=args.context_policy,
                 use_cache=args.cache,
                 decode_errors=args.decode_errors,
                 utf8_mask=not args.no_utf8_mask,

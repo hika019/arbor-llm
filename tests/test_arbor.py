@@ -334,7 +334,7 @@ def test_generator_context_rebuild():
     """max_bytes 到達時に内部で window を作り直しても落ちないこと."""
     torch.manual_seed(4)
     m = ArborModel(ArborConfig.from_dict(dict(TINY, max_bytes=16))).eval()
-    gen = ArborByteGenerator(m)
+    gen = ArborByteGenerator(m, context_policy="recompute")
     with torch.inference_mode():
         for i in range(40):  # max_bytes=16 を 2 回以上超える
             logits = gen.push(4 + (i * 7) % 256)

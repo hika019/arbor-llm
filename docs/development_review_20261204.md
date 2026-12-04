@@ -134,3 +134,158 @@ git diff --check
 ```
 
 `--ignore=checkpoints` は、このcheckoutにあるLinux向けリンクをWindowsのpytestがstatできないため必要。GPU専用テストはskipされる。
+
+---
+
+## 追加対応: TRAIN-04〜07 / INFER-02・04〜06
+
+ユーザー指定の追加範囲を `fd07bc0` から新規branch
+`codex/review-training-inference-contracts` で実装。上の状況表は初回対応時点の記録で、
+今回の対象8項目については以下が最新。境界threshold・min/max・patch予算の規則を均一化していない。
+
+### TRAIN-04: Patching context
+
+- Status: implemented（学習済みcheckpointの大規模品質評価は未実施）。
+- 学習・validation・standalone評価は同じ `PatchPacker` / `ByteLMStream` のsource-lane連続文脈を使用する。standalone評価の従来のraw-row forwardを置き換え、held-out `validation.domains` を必須にした。
+- Packerのstateにcontext/boundary契約、EOS/PAD、物理上限、flush状態を保存し、契約が違うstateの復元を拒否。CPU上のKV/tailを含めsnapshotと復元先のtensorをcloneする。
+- source laneの開始だけがByteLMのreset。EOSはArborのdocument境界であり、ByteLMの履歴を消さない。packing行は論理文脈の開始ではなく、渡された `patch_starts` をそのまま使う。
+- 推論はrequest/promptの開始を論理文脈開始にする。parallel prefill、push、任意prompt分割が同じ境界・logitsを持つ。上限超過のrecomputeは別context policyであり、無制限文脈と同等とは称さない。
+- `scripts/audit_entropy_context.py` を追加。CPUの決定論的小型fixture、JA/EN/code、chunk1/7/32/64で境界不一致率は全て0。entropy最大誤差は3.34e-6以下。意図的な途中restartではentropyが最大0.00021〜0.00025変化した。このfixtureのthresholdではrestartの境界差は0であり、「境界が必ず変わる」とは主張しない。
+- fixtureのraw-byte BPB: JA 8.06288、EN 8.03487、code 8.07267。未学習の小型fixtureによる意味論確認であり、83M本体の品質比較ではない。閾値近傍位置数もJSONに出す。BF16での境界不一致率は実機で追加測定が必要。
+
+### TRAIN-05: exact / best-effort resume
+
+- Status: implemented（保証範囲を限定して明示）。
+- `data.resume_mode: exact` を追加。num_workers=0、HFは全sourceの40桁commit revision、local `file:` は内容SHA256、設定・除外hash集合が一致することを要求する。SFT、fingerprintされない外部 `data_files` / prepare、worker prefetch、legacy checkpointをexactとして扱わずエラーにする。
+- exactでは `StatefulShuffle` がupstream cursor、全shuffle buffer、RNG、epoch、exhaustedを保存する。メモリは設定buffer内に限定し全コーパスを展開しない。未保存のfirst-row並列先読みもexactでは停止する。
+- 既定best_effortは既存HF shuffleを維持し、学習データ順序を勝手に変更しない。新規state/run metaにresume modeを明示する。旧HF bufferを厳密復元できるとは称さない。
+- localの連続chunk読み出しでlookahead byteを飛ばさないよう修正。mmapはWindowsでも使えるACCESS_READにした。
+- 実HF IterableDataset + shuffle + document packingの中断復元で次8 batchのinputs/labelsが完全一致。
+- 小型Arbor + local immutable bytes + ByteLM KV + packer + AdamW + scheduler + RNGのserialize/restartで次3 batchのbytes/labels/patch starts、LR、最終モデルtensorが完全一致。
+- 既存checkpoint公開テストはWindowsでは元からfsyncに非対応。保存契約を弱める変更は残さず、使い捨てLinuxコンテナで既存11テストの成功を確認した。Windowsでのcheckpoint公開を新たに保証する変更ではない。
+
+### TRAIN-06: 評価指標
+
+- Status: implemented（新規の下流品質実験は未実施）。
+- 共通 `src/eval/metrics.py`: raw-byte target ID 4..259だけのNLL/count/BPBと、EOS等を含むobjective NLL/count/bits-per-targetを分離する。-100は両方から除外。objectiveのmaskは渡されたlabelsを尊重し、packer/HF adapterがpaddingをmaskする。
+- `evaluate_validation` はdomain別とbyte数による重み付きaggregateを報告。従来名 `domain_bpb` / `mean_bpb` はraw-byte BPBのaliasとなる。旧objectiveは `domain_objective_bpb` / `mean_objective_bpb` で読める。
+- 文書内context距離0–127 / 128–511 / 512+、patch内位置first4 / restのraw-byte NLL/count/BPBも出す。下流評価は既存 `run_downstream` を維持。
+- checkpointのbest metricを `validation_raw_byte_bpb_v1` としてversion化。旧objective BPBのbest値をresume時にraw-byte BPBと比較せずresetする。
+- standalone評価はtraining streamをheld-outと称さない。validation domainでtrainingと同じpacking経路を使う。byte_perplexityもraw-byte分母に統一し、空の評価はエラー、例外時もmodelのtrain/eval状態を戻す。
+- 手計算fixture: uniform260-way distributionのraw-byte BPB = log2(260)。EOS/PAD/-100の分母、domain count、context/patch strataを検証。既存のheld-out hash除外テストも成功。
+
+### TRAIN-07: Cross Attention
+
+- Status: implemented / needs benchmark on target GPUs。
+- 変更前にCPU baselineを取得。既存のreference実装を保持し、latent queryごとにsegmented softmax/reductionする `model.cross_attn_impl: chunked` を追加。FP32 weighted-value中間の次元からkを除き、patch長に上限を設けない。既定は `reference` のまま。
+- 1 byte / 170 byte patch / empty PADを含むforward、input gradient、全parameter gradientのparityを検証。実モデルのencoder呼び出しとHF configにも接続した。
+- CPU、FP32、threads=1、B2/T8192/K512/k2/d768/H12、warmup3、測定5回、forward+backward: reference中央値1684.03ms（1648.58–1709.32）、chunked1521.07ms（1510.86–1537.14）。
+- profilerの正のself allocation総量はreference 1,896,530,984 bytes、chunked 1,913,848,876 bytesで増えた。これはpeak RSSではない。GPU peak VRAMは未測定。CPUの約9.7%短縮からCUDAでの優位性や学習メモリ削減を断定せず、GPUの既定設定は変更しない。
+- `scripts/bench_cross_attention.py` はCUDA peak allocation、各測定時間、dtype、shapeをJSONに出せる。
+
+### INFER-02: HF attention_mask
+
+- Status: implemented。
+- left/right edge paddingをrowごとに除去し、単独入力と同じbyte/patch位置・entropy contextでforward。元の配置へlogitsを戻す。
+- label lossはHFのnext-token shiftを維持し、targetと直前位置が両方validの箇所だけを学習する。全PADのlossは微分可能な0。
+- maskはshape一致・0/1を要求。途中のholesは明示unsupported。generation準備でもmaskを落とさず渡す。
+- 単独/padded/batch、left/right、all-pad backward、holes拒否をテスト。ByteTokenizerの特殊token自動挿入も明示的に無効化し、transformersの版によって未定義CLS/SEPが混ざる問題を修正。
+
+### INFER-04: Parallel prefill
+
+- Status: implemented（PyTorch参照エンジン。native CUDAエンジンではない）。
+- byteごとのpushループを除去。ByteLM、Local Encoder、segmented aggregation、Global、Local Decoderを各層でまとめてforwardし、KVと末尾open patchの全encoder層出力を残す。
+- document/windowを適用してKVをseedし、absolute byte/patch位置と共有BOS anchorを保持する。entropy_charの直前文字Hとrest headも復元する。
+- 任意prompt分割、EOS、UTF-8途中、BitNet on/off、local window1/5/full、encoder/decoder複数層、k2、char rest、prefill後のpushで逐次/fullとのparity。
+- CPU小型モデル（global64×2、local32×1/1、static16、FP32、256 bytes、構築時間除外、warmup1、測定5）: sequential中央値395.95ms、parallel5.33ms。BF16の別測定3回: 437.26ms / 24.43ms。1BモデルやGPUの速度倍率とは区別する。
+- 複数回のprefill呼び出しではlogical prefixをまとめて再計算する。これは正しいchunked APIだが、streaming prefillの全chunkを追加分だけで処理する最適化は残る。通常pushは履歴をreplayしない。
+
+### INFER-05: KV cache
+
+- Status: implemented（preallocated / fixed-window ring）。
+- unbounded層はrequestのmax_context+1容量を先に確保し、appendで履歴全体をcat/copy/reallocしない。明示capacity超過はエラー。容量未指定の単体cacheだけ幾何級数で拡張する。
+- window層はmirrored ring。各appendで新KVを2箇所へ書き、wrap後も連続viewをSDPAへ渡す。保持履歴の毎byte移動を避け、window=1 / trim(0)も扱う。windowのない層へ任意evictionを入れない。
+- KVはnative KV-head数で保存。cached/dense prefillはSDPA native GQAに渡し、明示repeatを除去。未計測のcompiled training dense/window pathは維持する。
+- pointer安定、15回wrap、capacity、trim、full/prefill/decode parityをテスト。mirrored ringは最大2Wのstorageを使う。paged cacheは今回のsingle-request参照エンジンには追加していない。
+
+### INFER-06: Context policy
+
+- Status: implemented。
+- generator APIに `max_context` と `context_policy=error|recompute`。暗黙の「半分だけ残してrebuild」を廃止。
+- errorは変更前に上限超過を拒否。recomputeは次byteを含む末尾max_context全体でboundary/local/global/entropyを再計算する。cache有無で同じ窓、同じ位置の再開始を用いる。
+- generation API/CLIにもpolicyを公開。APIの未指定contextはmodel.max_bytes。明示的にmodel上限を超えた値は拒否する。generatorの既定はerror、生成CLIの既定は明示されたrecompute。
+- static/entropy/entropy_charで、長いpromptと上限越えのgreedy生成がcache有無で一致。windowはモデル固有のattention window、recomputeはprefix切り捨てとして区別する。
+- SSD cached decodeは引き続き明示unsupportedであり、SSD stateの任意evictionは追加しない。上限後は毎byteの全window再計算となるためlatency spike/コストは残る。
+
+### 検証コマンドと制約
+
+Windows: Python3.13.16 / torch2.15.0+cpu / datasets4.8.5 / transformers5.0.0 /
+huggingface_hub1.17.0。CUDA機は今回利用していない。新規scriptは実checkpointを指定して
+同じ監査を再実行できる。既存83Mを交換・再学習した結果は含まない。
+
+```powershell
+$env:HF_DATASETS_CACHE='D:\develop\arbor-llm\logs\hf_test_cache'
+.\.venv-review\Scripts\python.exe -m pytest tests/test_review_contracts.py tests/test_review_regressions.py tests/test_arbor.py tests/test_train.py tests/test_generate.py tests/test_byte_dataset.py tests/test_patch_packer.py tests/test_eval_split.py tests/test_hf_tokenizer.py -q --ignore=checkpoints --ignore=.venv --ignore=.venv-review
+python scripts/audit_entropy_context.py --tiny --threshold 5.555 --output logs/entropy_context_audit.json
+python scripts/audit_entropy_context.py --checkpoint checkpoints/entropy_lm/latest --threshold 2.0 --output logs/entropy_context_trained.json
+python scripts/bench_prefill.py --device cpu --bytes 256 --output logs/prefill_review.json
+python scripts/bench_cross_attention.py --bytes 8192 --hidden 768 --heads 12 --patches 512 --repeats 5 --output logs/cross_attention_8k.json
+# 4090 / PRO6000 / DGX Sparkの各実機で別々に測定:
+python scripts/bench_cross_attention.py --device cuda --dtype bf16 --bytes 8192 --hidden 768 --heads 12 --patches 512 --repeats 20 --output logs/cross_attention_cuda.json
+```
+
+Windowsの関連テストは361件成功・10件skip。Linuxのcheckpoint公開テストは11件成功。
+ruffとPythonコンパイルも確認。checkpoint.pyのWindows対応試作は残していない。
+
+## GPU追加検証の環境（2026-12-04）
+
+- 実機: NVIDIA GeForce RTX 4090、driver617.42、capability8.9。
+- 本走用 `.python/py313` のPython3.13.15 / PyTorch2.14.0+cu130 / CUDA13.0を、GPU対応Linuxコンテナから読み取り専用で再利用した。CPU専用の `.venv-review` とは別環境。
+- 既存環境にnvcc13.0.88とNVVM/CRT13.4.59が混在しており、初回extension buildでPTX9.4対assembler9.0、続いてCUDA launch stub/headerの不一致を再現した。GPU演算自体は成功していた。
+- `scripts/run_gpu_review.py --isolated-cuda13` はNVCC/NVVM/CRT13.0.88、runtime13.0.96、CCCL13.0.85だけを `logs/gpu_review/toolkit13.0` に分離する。既存の学習用環境を直接書き換えない。
+- 再発防止としてrequirements.txtにNVVM/CRTの13.0系列制約を追加。nvccの間接依存が無制約のため、nvccだけpinしても13.4系列が選ばれていた。
+- 計測はB2/T8192/K512/k2/d768/H12のCross Attention forward/backward、FP32/BF16、eager/compiledを分ける。prefillは先述の小型モデル。GPU試験は `tests/test_gpu_review.py` を追加し、FP32/BF16・window・EOS・open patch・context再計算・gradient parityを実機で確認する。
+- JSON / JUnit XML / ビルドcacheは `logs/gpu_review/`。環境とmodel/dataコードSHA256は `environment.json` に保存する。
+
+### GPU実測
+
+同じ4090、BF16、warmupとcompileを測定区間から除外。Cross Attentionはforward+backward、
+prefillは小型モデルのprompt処理だけ（request構築は除外）。値はwall time中央値。
+
+| GPU case | reference / sequential | chunked / parallel | peak allocated |
+|---|---:|---:|---|
+| Cross Attention eager BF16、30反復 | 6.069ms | 8.980ms | 564.0 → 543.9 MiB |
+| Cross Attention compiled BF16、30反復 | 3.953ms | 3.550ms | 292.6 → 253.6 MiB |
+| Cross Attention eager FP32、20反復 | 7.897ms | 8.495ms | 626.4 → 534.6 MiB |
+| Prefill BF16、256 bytes、10反復 | 831.17ms | 9.82ms | 8.51 → 8.77 MiB |
+| Prefill BF16、1024 bytes、5反復 | 3490.64ms | 11.17ms | 8.83 → 10.21 MiB |
+
+compiled BF16のCUDA event中央値は3.729 → 3.388ms。候補はeagerで遅くcompiledで速いため、
+既定referenceは維持する。compiledでのpeak allocated低下は約13.3%。デスクトップ兼用GPUの
+wall timeには外れ値があり、raw JSONにmin/maxとevent中央値も保存している。
+prefillの大きい倍率は毎byteのPython/kernel launchを除去した小型参照モデルでの結果であり、
+1B本体の学習throughputや実checkpointの品質改善を意味しない。
+
+境界判定kernelは未使用のCUDAContext（cuSPARSE/cuBLAS依存）とpybind headerをCUDA側から
+除去し、ATen Tensorとc10のstream/guardだけを使用するようにした。kernel本体・境界規則・
+stream選択の意味論は維持。pip runtime wheelのlink名は検証用toolkit内に補った。
+
+その後、ユーザーの承認により本走 `.python/py313` のNVVM13.4.59を13.0.88へ置換。
+同じ不整合を起こすCRT13.4.59も13.0.88へ揃えた。分離環境だけで回避した状態から、
+既存環境のcompiler構成も修正した。再インストール時の再発をrequirementsの制約で防ぐ。
+
+GPU有効のLinux実行で **418 passed、skipなし**（283.36秒）。新規GPU parityに加え、
+既存のCUDA boundary、flex/compile、gradient accumulation、prefetch、packer、checkpoint
+テストを含む。警告24件はTritonのPython3.15向けAST deprecationで、テスト失敗はなかった。
+JUnitは `logs/gpu_review/pytest.xml`、実行結果は `tests.json`。
+置換後の本走環境でもnvcc/NVVM/CRT13.0.88・runtime13.0.96、torch2.14.0+cu130、
+RTX4090上のmatmul成功を再確認した。
+
+追加のBF16閾値近傍監査（未学習fixture、threshold5.555）では、JAのchunk1/7で境界差
+1.37%、chunk32/64およびEN/codeの全chunkで0%。entropy最大誤差は2.87e-5以下。
+これは主設定threshold2.0の学習済み83Mでの不一致率ではない。数値許容差内でも離散境界が
+変わり得ることを確認したため、BF16でのbitwiseなchunk境界一致は保証しない。
+精度・canonical scoring chunkを固定する厳密な境界再現性は引き続き課題であり、
+分散を抑えたり境界を強制一致させたりして隠していない。
+JA/EN/codeのfixture raw-byte BPBは8.06283 / 8.03476 / 8.07269。
+詳細は `logs/gpu_review/entropy_context_cuda_bf16.json`。

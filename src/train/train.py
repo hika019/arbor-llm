@@ -616,8 +616,8 @@ def evaluate_validation(
     was_training = model.training
     model.eval()
     results: dict[str, float] = {}
-    total_loss_sum = 0.0
-    total_labels = 0
+    from src.eval.metrics import byte_metrics, finalize_byte_metrics
+    totals = dict(raw_byte_nll=0.0, raw_byte_count=0.0, objective_nll=0.0, objective_count=0.0)
     amp_context = (
         torch.autocast(device_type=device.type, dtype=compute_dtype)
         if use_autocast
@@ -651,8 +651,7 @@ def evaluate_validation(
                     batches = packed + list(packer.drain(rows))
                 if batch_cache is not None:
                     batch_cache[domain] = batches
-            loss_sum = 0.0
-            label_count = 0
+            domain_sums = {k: 0.0 for k in totals}
             for batch in batches:
                 inputs = batch["input_ids"].to(device, non_blocking=True)
                 labels = batch["labels"].to(device, non_blocking=True)
@@ -665,23 +664,22 @@ def evaluate_validation(
                     continue
                 with amp_context:
                     out = model(*model_args)
-                    loss = torch.nn.functional.cross_entropy(
-                        out.logits.flatten(0, 1),
-                        labels.flatten(),
-                        ignore_index=-100,
-                        reduction="sum",
-                    )
-                loss_sum += float(loss.detach().cpu())
-                label_count += n_valid
-            if label_count > 0:
-                bpb = loss_sum / label_count / torch.log(torch.tensor(2.0)).item()
-                results[f"{domain}_bpb"] = bpb
-                total_loss_sum += loss_sum
-                total_labels += label_count
-        if total_labels > 0:
-            results["mean_bpb"] = (
-                total_loss_sum / total_labels / torch.log(torch.tensor(2.0)).item()
-            )
+                    metrics = byte_metrics(out.logits, labels, inputs=inputs,
+                                           patch_starts=model_args[1] if len(model_args) > 1 else None)
+                for key, value in metrics.items():
+                    if key.endswith(("_nll", "_count")):
+                        domain_sums[key] = domain_sums.get(key, 0.0) + value
+            for key, value in finalize_byte_metrics(domain_sums).items():
+                results[f"{domain}_{key}"] = value
+            # Existing bpb keys now mean raw bytes. Old objective is explicit.
+            if domain_sums["raw_byte_count"]:
+                results[f"{domain}_bpb"] = finalize_byte_metrics(domain_sums)["raw_byte_bpb"]
+            for key, value in domain_sums.items():
+                totals[key] = totals.get(key, 0.0) + value
+        aggregate = finalize_byte_metrics(totals)
+        results.update({f"mean_{k}": v for k, v in aggregate.items()})
+        if "raw_byte_bpb" in aggregate:
+            results["mean_bpb"] = aggregate["raw_byte_bpb"]
         return results
     finally:
         if was_training:
@@ -1783,6 +1781,9 @@ def main() -> int:
             else:
                 train_loader.load_state_dict(dl_state)
         print(f"[train] resumed from step={global_step}, best_loss={best_loss:.4f}")
+        if validation_enabled and meta.extra.get("best_metric") != "validation_raw_byte_bpb_v1":
+            best_loss = float("inf")
+            print("[train] reset best metric: legacy objective BPB is not comparable to raw-byte BPB")
     else:
         pending_prefetch_batch = None
         pending_cpu_batches = None
@@ -1820,6 +1821,9 @@ def main() -> int:
     cfg_hash = config_hash(effective_cfg)
     run_info = run_metadata(args, device)
     run_info["entropy_patching"] = entropy_patching_metadata(base_model, compute_dtype)
+    run_info["data_resume_mode"] = data_cfg.get("resume_mode", "best_effort")
+    print(f"[train] data_resume_mode={run_info['data_resume_mode']} "
+          "(exact requires pinned data, num_workers=0, and stateful shuffle)")
     save_every = ckpt_cfg["save_every_steps"]
     grad_accum = accum_schedule.final_accum
     if not accum_schedule.is_constant:
@@ -1982,7 +1986,7 @@ def main() -> int:
             "git": git_info,
             "run": run_info,
             "best_metric": (
-                "validation_mean_bpb" if validation_enabled else "train_ema_loss"
+                "validation_raw_byte_bpb_v1" if validation_enabled else "train_ema_loss"
             ),
             "validation": validation_results,
             "validation_status": validation_status,
@@ -2720,7 +2724,7 @@ def main() -> int:
                         f.write(json.dumps({
                             "step": global_step,
                             "validation": validation_results,
-                            "best_metric": "validation_mean_bpb",
+                            "best_metric": "validation_raw_byte_bpb_v1",
                             "time": time.time(),
                         }) + "\n")
 
