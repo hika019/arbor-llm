@@ -852,3 +852,258 @@ raw logs、完全config、checkpoint、optimizer/scheduler/RNG/data状態、生�
 `data_files` は実在するWindowsの配置に合わせる。`checkpoints` はこのcheckoutではLinux向け
 リンクなので、新しいWindows保存先を明示する。pilotの短時間成功を長期・全データ設定の
 検証済みと同一視しない。長期のGPU時間・保存容量の予算確認が済むまで本走は開始しない。
+
+
+## WSL2 モデル正当性の再検証（2026-12-04、今回の継続作業）
+
+対象 HEAD は `bc64a824862d6aa0f37f8382955d158876883d69`、branch は
+`codex/review-training-inference-contracts`。レビュー基準 `6e48ed16...` からの
+既存修正・working tree の変更を確認し、保持した。以下は dirty tree 上の測定であり、
+HEAD の clean checkout だけで同じ実装になるという意味ではない。
+実行環境は既存 WSL2 / RTX 4090、Python 3.14、PyTorch 2.15.0+cu134 / CUDA 13.4 /
+Triton 3.9.0。依存追加・更新、Windows toolchain、Native Engine の変更は実施していない。
+
+### checkpoint の由来と削除（後続のユーザー指示を適用）
+
+既存重みの mtime を作成日時の証明に使わない。meta の step / Git SHA / dirty は確認できたが、
+作成日時の記録はなかった。ユーザーの「作成日時不明なら全削除、きれいに評価して」に従い、
+ローカル logs 内の日時不明 checkpoint 関連 29 件、86,740,272,000 bytes（約80.78 GiB）を削除した。
+最初の19件が約11.04 GiB、nobody所有で拒否された残り10件が約69.74 GiB。
+後者はユーザー端末での sudo 実行の manifest を確認し、全件 deleted を検証した。
+`checkpoints -> /mnt/nas/checkpoints` はリンク先不在、`checkpoint -> /mnt/wsl-volume/checkpoint` は空。
+外部 NAS の未接続領域を削除したとは報告しない。
+
+削除対象、元 meta、容量、結果は
+`docs/experiments/undated_checkpoint_cleanup_20261204.json` と
+`docs/experiments/undated_checkpoint_cleanup_privileged_20261204.json` に保存した。
+データセット・学習ログ・環境は残し、旧 checkpoint の評価は中止した。
+新規の勾配診断は最初から旧重み非依存。以下の新規学習とも混ぜていない。
+
+再発防止として `src/train/checkpoint.py` が新規保存時に `created_at_utc` を記録するよう修正した。
+resume 元の日付を次の保存へ使い回さず、validation による metadata 更新は元の保存日時を保持する。
+legacy load / metadata 更新で現在日時を捏造しない。回帰テストと実83Mの保存で確認した。
+
+### TRAIN-07 — 原因を eager の対象範囲で再現、全体は Partially Fixed
+
+`scripts/diagnose_gradient_replay.py` で、同じ重み、8192-byte 入力、512個の不規則な固定境界、
+RNG、勾配初期化を使用。標準の名目1B構成（全体1,251,611,648 parameters、うちGlobal 902,010,880）、
+random初期化 seed42、AMPはBF16条件だけ有効、量子化は既存eager STE、低ビットcache/FP8 backward/optimizerなし。
+合成境界は演算切り分け専用で、標準 entropy 境界規則の置換ではない。
+Dense対照は同じBitLinear Parameterをnn.Linearに引き継ぎ、初期化方式や入力の違いを排除した。
+
+| 精度 / 線形演算 | 同Reference再forward+backwardの最大勾配相対L2 | 同一graph backward再実行 | deterministic時の両再実行 |
+|---|---:|---:|---:|
+| BF16 / BitNet | 0.0433915 | 0.0208438 | 0 |
+| FP32 / BitNet | 0.0665509 | 0.000003451 | 0 |
+| BF16 / 同じ重みのDense | 0.0371229 | 0.0206869 | 0 |
+| FP32 / 同じ重みのDense | 0.000003445 | 0.000001959 | 0 |
+
+最大値は記録したCross projection / Global各層wqなどのparameter集合に対する値。
+層別値、logits、中間activation、norm、config、input/source SHA256は
+`logs/wsl_model_audit_20261204/gradient_*.json`、主要値は
+`docs/experiments/wsl_model_audit_20261204.json`。
+全4条件で最初のforward差はEncoder Cross Attentionのattn_sub_norm出力に現れ、
+その前のq/k/v projection出力は一致した。deterministic時は記録した全activation・logits・勾配が一致した。
+
+モデルも量子化も除いた `scripts/diagnose_segment_reductions.py` で、同一tensorからの
+FP32 scatter_add forward差を約1.17e-7、BF16 gather backward差を約0.00767（相対L2）として再現した。
+deterministicにすると両者は0。BF16 gatherのFP32対照に対する誤差も約0.00599から約0.00235へ減少した。
+したがって、forwardのreduction順序差とbackwardの低精度集約差は別に存在する。
+FP32 DenseからFP32 BitNetへの差の増幅は離散量子化の感度と整合する。
+この条件の再実行差をCross Attention数式の不一致と断定しない。
+
+両候補をdeterministicにしても、ReferenceとChunkedの最大勾配相対L2は
+BF16 BitNet=0.00736、FP32 BitNet=0.05993、BF16 Dense=0.00653、FP32 Dense=3.63e-6。
+reductionの順序を固定することと、異なる数値実装を同じ丸めにすることは別である。
+Chunkedを既定にせず、productionのdeterministicを強制していない。
+`bench_arbor_full.py --deterministic` を診断用に追加し、precision/reduction条件をJSONに明示した。
+compiled low-bit backward、実学習での品質への影響、速度・VRAMとの交換条件は未検証。
+TRAIN-07全体の完了とはせず、eager再実行差の説明を検証済みの対象範囲とする。
+
+### 新規83M pilot / TRAIN-04 / TRAIN-05
+
+削除後に標準83M（82,993,920 parameters）を新規初期化し、seed42、512 steps、524,288 bytes学習。
+既存の8ドメインtrain/validation Parquetを入力として別々のraw file snapshotを作成した。
+元文書をround-robinし、UTF-8と改行2bytesを連結する連続byte streamで、標準本走の混合比の再現ではない。
+train/validation間の文書SHA256重複は0。データrevisionは元manifest、各Parquetと新raw fileのSHA256、
+構成・順序は `logs/wsl_model_audit_20261204/fresh_corpus/manifest.json` に記録した。
+AMP BF16 / parameter FP32、AdamW FP32、lr4e-4、warmup32、window512、batch1×1024、
+compileなし、deterministic、num_workers=0、shuffleなし、data.resume_mode=exact。
+学習74.66秒（保存と診断を含む）。短期pilotであり83Mの十分学習やサイズ優位を意味しない。
+
+起動時にfile: validationが自動文書ハッシュ生成でHFパス扱いされ失敗したため、
+失敗ログを保持し、別runで自動validationを無効にした。
+raw fileに文書境界の除外規約はなく、この自動処理への対応は今回実装していない。
+独立したheld-outファイルと診断文を使う。失敗を成功数へ含めない。
+
+step256から別runへexact復元してstep512まで実行した。
+再開後256batchの入力・labels等のtensor SHA256、LR、全parameterの勾配norm、
+sampled update normが一致。最終の全82,993,920 weight要素もbitwise一致、相対L2=0、
+consumed bytesは双方524,288。日時は連続run=2026-12-04T13:44:58.605389+00:00、
+再開run=2026-12-04T13:46:53.694163+00:00。
+`fresh_exact_comparison.json` に結果を記録した。
+全gradient tensor自体は保存しておらず、そのbitwise一致とは報告しない。
+固定raw file・shuffleなしのByteLMという範囲でVerified。
+Arborのpacker/Entropy stateやshuffle buffer、実remote sourceを含むTRAIN-05全体はPartially Fixed。
+
+新しいstep512をstrict復元し、JA/EN/code、EOS後も連続する同一論理文脈、threshold2.0、
+min1/maxなしでfull / stream(chunk1,7,32,64) / cachedを比較した。
+FP32/BF16とも全観測境界が一致した。entropy最大絶対差はFP32で9.54e-6、BF16で0.03621。
+BF16の最小threshold marginはJA=0.01029、EN=0.28022、code=0.06154。
+全要素のentropy厳密一致や、未観測の閾値近傍での境界一致は保証しない。
+短い診断文であり、windowを超える長文・PAD有効長・各文書条件を網羅したTRAIN-04の完了ではない。
+
+### 検証コマンドと結果
+
+GPU回帰（新規deterministic Cross Attention replay4件を含む）:
+
+```bash
+CUDA_HOME=/home/hikar/.venv/lib/python3.14/site-packages/nvidia/cu13 \
+ARBOR_TORCH_EXTENSIONS_DIR=/tmp/arbor-wsl-model-audit-extensions \
+PYTHONDONTWRITEBYTECODE=1 TORCHINDUCTOR_CACHE_DIR=/tmp/arbor-wsl-model-audit-inductor \
+TRITON_CACHE_DIR=/tmp/arbor-wsl-model-audit-triton .venv/bin/python -m pytest -q -p no:cacheprovider \
+tests/test_gpu_review.py tests/test_review_contracts.py tests/test_review_regressions.py \
+tests/test_checkpoint.py tests/test_byte_dataset.py tests/test_patch_packer.py
+```
+
+**165 passed / 0 failed / 0 skipped**（71.95秒）。境界Extensionは既存WSL toolkitで/tmpへビルド成功。
+その後のtimestamp / cleanup回帰は
+`.venv/bin/python -m pytest tests/test_checkpoint.py tests/test_checkpoint_cleanup.py -q -p no:cacheprovider`:
+**23 passed / 0 failed / 0 skipped**。GPU165件をその後もう一度全実行したという意味ではない。
+`audit_entropy_context.py --tiny --cached` もCPU fixtureで境界一致を確認した。
+
+勾配・reduction・復元比較の再現コマンド（outputは未使用の名前にする）:
+
+```bash
+.venv/bin/python scripts/diagnose_gradient_replay.py --output NEW/gradient_bf16_bitnet.json
+.venv/bin/python scripts/diagnose_gradient_replay.py --dtype fp32 --output NEW/gradient_fp32_bitnet.json
+.venv/bin/python scripts/diagnose_gradient_replay.py --no-bitnet --output NEW/gradient_bf16_dense.json
+.venv/bin/python scripts/diagnose_gradient_replay.py --dtype fp32 --no-bitnet --output NEW/gradient_fp32_dense.json
+.venv/bin/python scripts/diagnose_segment_reductions.py --output NEW/reductions.json
+.venv/bin/python scripts/compare_exact_resume.py \
+  --continuous logs/wsl_model_audit_20261204/fresh_entropy83m_seed42_manualeval \
+  --resumed logs/wsl_model_audit_20261204/fresh_entropy83m_seed42_exactresume \
+  --split 256 --final-step 512 --output NEW/exact.json
+```
+
+学習は既存 `scripts/run_research_pilot.py` のproduction trainer経路を使用した。
+`run(config_path, record_batches=True)` とdeterministic指定の実コマンド、
+config・source snapshot・gradient/LR/batch記録は各新規runのmanifest/logに保持する。
+通常の既定実装や既存28件のIssue追跡は削除・解決扱いにしていない。
+
+### 新規1B / RESEARCH-03 — 内容の寄与を検出、十分学習での設計判断は Needs Experiment
+
+上記の新規83M step512を凍結し、標準の名目1B本体をseed42から512 steps学習した。
+Local/Globalとも既存BitNet、Local window=null、entropy threshold2.0 / min1 / maxなし。
+実際のoptimizer・packer・連続source laneを使用し、seq_patches512 / max_bytes1024 / batch1、
+BF16 parameter/AMP、eager STE、FP32 optimizer state、lr8e-4、warmup32、deterministic、
+entropy synchronous、compile/low-bit cacheなし。境界規則の長さ均一化は実施していない。
+実消費478,669 bytes、全512 stepの観測勾配は有限、peak allocated14.05 GiB。
+wall294.96秒（最終保存57.9秒を含む）、steadyログのbytes/s中央値2501.5。
+診断hookを含む単一runの費用で、速度改善率やcompiled本走throughputの主張ではない。
+保存日時は2026-12-04T13:55:13.406514+00:00。
+
+この新規checkpointをstrict復元し、8ドメイン26文書について4介入×2 Local windowを評価した。
+1024-byte条件と、学習時の512 patch枠内に必ず収まる512-byte条件を分けた。
+各条件104回のforward。評価文脈の先頭はrequest開始で、学習source laneの途中とは区別する。
+raw target数でNLLを合算したBPBは次のとおり（26文書の同一targetsを各介入で評価）。
+
+| request上限 / Local window | raw targets | 正常 | Global zero | 別系列Global | Global位置反転 |
+|---|---:|---:|---:|---:|---:|
+| 1024 / null | 25,916 | 3.978860 | 4.202749 | 4.005972 | 4.003177 |
+| 1024 / 128 | 25,916 | 3.985213 | 4.187761 | 4.012588 | 4.010354 |
+| 512 / null | 13,116 | 3.900718 | 4.117618 | 3.930414 | 3.931566 |
+| 512 / 128 | 13,116 | 3.904521 | 4.113329 | 3.934911 | 3.935524 |
+
+別系列置換の悪化は約0.027–0.030 BPBで、このpilotではGlobal内容の寄与を検出した。
+zero化だけから内容利用を推定せず、置換と位置介入を対照にした。
+通常Local全文脈条件で、Global出力の系列間相対L2差の中央値は約0.180（1024-byte評価）。
+出力が完全な定数に潰れているという説明だけでは、この結果を説明できない。
+最後のWikipedia評価pairではGlobal層に非ゼロ勾配（全体L2約0.00246）が流入した。
+Local Encoder層の勾配L2約0.245なども記録したが、parameter数・scaleが違うので
+normの大小をそのまま寄与率に読み替えない。
+
+Localの直接残差経路 `d=h` は残る。Local window=nullは全文脈参照可能。
+window128介入ではLocalだけの経路はencoder1層＋decoder2層＋hash ngramの有限範囲に制限されるが、
+Global経由の情報は残る。これは凍結モデルのmask介入であり、window128で再学習したablationではない。
+位置反転は未来のGlobal stateを含み得る診断で、causalな生成品質評価ではない。
+別系列の両行に実在する共通patch範囲だけを交換し、共通範囲のBPBも別記録した。
+1024-byte英語/codeでは約1024 patchesになり、学習512 patch枠を超えるため512-byte条件と混ぜない。
+閾値やpatch長を性能都合で調整していない。
+
+元の100-step探索より広い観測だが、単一seed・0.479MBの学習にすぎない。
+Global不要の判断、Local bypassの十分学習後の強さ、アーキテクチャ最終優劣は結論しない。
+次は同じ設定の学習量を増やし、複数seed・文脈距離・Local window再学習で寄与の推移を測る。
+境界分布・ドメイン別/距離帯BPB・gradient flow・config・source/data hashesは
+`docs/experiments/wsl_model_audit_20261204.json` に主要値を残した。
+
+初回の新しい介入scriptは、独立requestの境界数が学習固定512 patch枠を超える場合に
+CUDA index errorとなった。これは今回追加した診断側のAPI誤用であり、モデルの境界規則を変更していない。
+通常のunpacked forwardと同じ実patch数のtensorを確保するよう修正し、
+`tests/test_model_diagnostics.py` の回帰1件成功後、両長さのGPU評価をやり直した。
+失敗ログと失敗JSONも保持し、成功値に混ぜていない。
+
+### 新規1Bによる INFER-01/03/06 等 — Partially Fixed
+
+新規checkpointの44-token prompt（日本語、連続EOS、文書再開、UTF-8途中）を使い、
+full / incremental decode / parallel prefill / split prefill（位置1,7,17,43）を比較した。
+
+| 精度 | full対decode logits相対L2 / 最大絶対差 | full対prefill相対L2 / 最大絶対差 |
+|---|---:|---:|
+| BF16 | 0.00193934 / 0.125 | 0.00171976 / 0.0625 |
+| FP32 | 1.30693e-5 / 0.00116622 | 6.26331e-8 / 1.90735e-6 |
+
+両精度とも境界差0、44位置のargmax差0。split prefillの最終logitsはparallel prefillと同じ比較値。
+右PAD追加で元44位置のlogits差0。未来6byteを変更し、同じ境界・tensor形状に固定する介入でも
+先行38位置のlogits差0だった。短いpromptでの因果性とpaddingの確認であり、
+SSD、長いopen patch、全context policy、全閾値近傍を検証したとは扱わない。
+BF16の0.125等を隠して完全一致と報告せず、境界の一致とlogitsの有限精度差を分けた。
+
+最終に実施したGPUコマンド（前節のCUDA環境を使用、全出力先は独立）:
+
+```bash
+.venv/bin/python scripts/diagnose_global_contribution.py \
+  --checkpoint logs/wsl_model_audit_20261204/fresh_arbor1b_seed42/step_0000000512 \
+  --bytes 1024 --output NEW/global1024.json
+.venv/bin/python scripts/diagnose_global_contribution.py \
+  --checkpoint logs/wsl_model_audit_20261204/fresh_arbor1b_seed42/step_0000000512 \
+  --bytes 512 --output NEW/global512.json
+.venv/bin/python scripts/audit_trained_inference.py \
+  --checkpoint logs/wsl_model_audit_20261204/fresh_arbor1b_seed42/step_0000000512 \
+  --dtype bf16 --output NEW/inference_bf16.json
+# FP32も --dtype fp32 / 別outputで実行した。
+.venv/bin/python scripts/audit_entropy_context.py \
+  --checkpoint logs/wsl_model_audit_20261204/fresh_entropy83m_seed42_manualeval/step_0000000512 \
+  --device cuda --dtype fp32 --cached --output NEW/entropy_fp32.json
+# BF16も --dtype bf16 / 別outputで実行した。
+```
+
+新規学習・再開の実引数/環境変数、完全config、run manifestは同JSONの
+`training_invocation` / `effective_run_configs` / 各training項目へ保存した。
+生のcheckpoint、optimizer/RNG/data/packer state、log、完全な測定JSONは
+`logs/wsl_model_audit_20261204/` に保持し、巨大binaryはコミットに含めない。
+ユーザーの区切り指示以降は新しい実験を開始していない。
+
+### 今回の区切りと残課題（既存28件の追跡は継続）
+
+| 項目 | 状態 | 今回の検証範囲と残り |
+|---|---|---|
+| TRAIN-07 | Partially Fixed | eager再実行差を再現・切り分け。production compiled低精度backwardと品質影響は未検証。 |
+| RESEARCH-03 | Needs Experiment | 新規1BのGlobal内容介入・8ドメイン・2長さで寄与を検出。十分学習・複数seed・再学習による設計判断が残る。 |
+| TRAIN-04 | Partially Fixed | 新規83MのFP32/BF16 full/stream/cached境界一致。長文/window超過・PAD有効長・閾値近傍の網羅が残る。 |
+| INFER-01/03/06等 | Partially Fixed | 実checkpoint/GPUの短文でlogits差・境界・因果性・PADを測定。全状態/SSD/長文は残る。 |
+| TRAIN-05 | Partially Fixed | 固定raw file/no shuffleの実83Mで最終全重みbitwise一致。Arbor packer・shuffle・remote sourceを含むexactは残る。 |
+| RESEARCH-02 | Needs Experiment | 新規83M pilotのみ。19/38/41/55/83Mの十分学習・複数seed比較は未実施。 |
+| RESEARCH-01/06 | Needs Experiment | BLT×BitNet・Static/Entropy・Local BF16/BitNetの品質ablationは未実施。 |
+| TRAIN-08/09/10 | Needs Experiment | eager実学習の費用記録のみ。compiled本走の同期/overlap、padding/bucket等の統制比較は未実施。 |
+| Native Engine / serving / Windows環境整備 | Deferred | 今回の必須範囲外。実装の削除・巻き戻しや解決扱いはしていない。 |
+| 新規checkpointの保存日時 | Verified | 作成UTCを実保存で記録し、legacyは日時不明のまま扱う。 |
+
+追加検証はGPU回帰165件、checkpoint/cleanup23件、診断patch割当1件が成功（いずれもfailed/skip=0）。
+起動失敗・中止・初回診断エラーは上記に別記した。
+主な変更ファイルは `src/train/checkpoint.py`、`scripts/diagnose_gradient_replay.py`、
+`diagnose_segment_reductions.py`、`diagnose_global_contribution.py`、`audit_trained_inference.py`、
+`audit_entropy_context.py`、`compare_exact_resume.py`、`run_research_pilot.py`、`bench_arbor_full.py`、
+`cleanup_undated_checkpoints.py`、4つの関連testファイル、および本レビュー/experiments JSON。
+次の最優先は、今回の再現条件を保ったcompiled low-bit切り分けと、
+十分な学習byte予算・複数seedでのGlobal内容寄与の再測定。

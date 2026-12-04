@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 import torch
@@ -97,6 +98,35 @@ def test_checkpoint_meta_preserves_unknown_fields_in_extra():
 
     assert meta.global_step == 1
     assert meta.extra["future_field"] == "kept"
+
+
+def test_checkpoint_creation_time_records_save_and_survives_metadata_update(tmp_path):
+    model = _model()
+    manager = CheckpointManager(tmp_path, async_save=False)
+    before = datetime.now(timezone.utc)
+    # Reusing metadata from an older checkpoint must not reuse its save date.
+    meta = CheckpointMeta(global_step=1, created_at_utc="2000-01-01T00:00:00+00:00")
+    step = manager.save(model, _optimizer(model), None, None, meta)
+    saved = json.loads((step / "meta.json").read_text())
+    date = datetime.fromisoformat(saved["created_at_utc"])
+    assert before <= date <= datetime.now(timezone.utc)
+    assert date.utcoffset().total_seconds() == 0
+    manager.update_metadata(step, CheckpointMeta(global_step=1, best_loss=0.5))
+    restored, _ = manager.load(1, _model(), map_location="cpu")
+    assert restored.created_at_utc == saved["created_at_utc"]
+
+
+def test_legacy_checkpoint_creation_time_stays_unknown(tmp_path):
+    assert CheckpointMeta.from_dict({"global_step": 1}).created_at_utc is None
+    model = _model()
+    manager = CheckpointManager(tmp_path, async_save=False)
+    step = manager.save(model, _optimizer(model), None, None, CheckpointMeta(global_step=1))
+    saved = json.loads((step / "meta.json").read_text())
+    saved.pop("created_at_utc")
+    (step / "meta.json").write_text(json.dumps(saved))
+    manager.update_metadata(step, CheckpointMeta(global_step=1, created_at_utc="2000-01-01T00:00:00+00:00"))
+    restored, _ = manager.load(1, _model(), map_location="cpu")
+    assert restored.created_at_utc is None
 
 
 def test_async_save_snapshots_before_mutation(tmp_path):

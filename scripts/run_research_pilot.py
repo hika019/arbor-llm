@@ -100,7 +100,7 @@ def prepare(out: Path):
     print(json.dumps(manifest | {"splits": {k: v["documents"] for k, v in manifest["splits"].items()}}, indent=2))
 
 
-def run(config: Path, resume: str | None = None):
+def run(config: Path, resume: str | None = None, record_batches: bool = False):
     import torch
     from torch.optim.optimizer import register_optimizer_step_post_hook
     import yaml
@@ -113,6 +113,26 @@ def run(config: Path, resume: str | None = None):
         raise FileExistsError(f"Refusing to restart over existing training results: {out}")
     # Append-only sidecar also survives an interrupted trainer.
     path = out / "gradient_updates.jsonl"
+    if record_batches:
+        import src.data.byte_dataset as byte_data
+        original_loader = byte_data.build_byte_dataloader
+        class RecordingLoader:
+            def __init__(self, loader):
+                self.loader = loader
+            def __getattr__(self, name):
+                return getattr(self.loader, name)
+            def __iter__(self):
+                for batch in self.loader:
+                    record = {name: dict(shape=list(value.shape), dtype=str(value.dtype),
+                                         sha256=hashlib.sha256(value.cpu().contiguous().numpy().tobytes()).hexdigest())
+                              for name, value in batch.items() if isinstance(value, torch.Tensor)}
+                    with (out / "batches.jsonl").open("a") as f:
+                        f.write(json.dumps(record) + "\n")
+                    yield batch
+        def recording_loader(*args, **kwargs):
+            loader = original_loader(*args, **kwargs)
+            return RecordingLoader(loader) if kwargs.get("split") == "train" else loader
+        byte_data.build_byte_dataloader = recording_loader
     original = trainer.scale_and_clip_grads_
     step = 0
     if resume is not None and (Path(resume) / "meta.json").is_file():
@@ -141,6 +161,7 @@ def run(config: Path, resume: str | None = None):
         def after(optimizer, args, kwargs):
             changes = torch.stack([(p.detach().flatten()[:64].float() - old.float()).norm() for p, old in tracked]).cpu().tolist()
             record = dict(step=step, grad_norm=norm, finite=bool(torch.isfinite(torch.tensor(norm))),
+                          learning_rates=[group["lr"] for group in optimizer.param_groups],
                           parameter_grad_norms=named_norms,
                           sampled_update_l2=sum(x*x for x in changes)**0.5,
                           sampled_parameters_changed=sum(x > 0 for x in changes),
@@ -156,6 +177,8 @@ def run(config: Path, resume: str | None = None):
     manifest = dict(command=sys.argv, config=str(config), resume=resume, git_sha=subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), torch=torch.__version__,
         gpu=torch.cuda.get_device_name(), started=started,
+        cuda=torch.version.cuda, deterministic_algorithms=torch.are_deterministic_algorithms_enabled(),
+        record_batches=record_batches,
         script_sha256=hashlib.sha256(RUNNER_SOURCE).hexdigest(),
         config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
         python_prefix=sys.prefix, python_base_prefix=sys.base_prefix,
@@ -329,6 +352,7 @@ if __name__ == "__main__":
     p.add_argument("--config", type=Path)
     p.add_argument("--resume")
     p.add_argument("--checkpoint", type=Path)
+    p.add_argument("--record-batches", action="store_true")
     args = p.parse_args()
     if args.action == "prepare":
         prepare(args.output.resolve())
@@ -337,7 +361,7 @@ if __name__ == "__main__":
     elif args.action == "run":
         if args.config is None:
             p.error("run requires --config")
-        run(args.config.resolve(), args.resume)
+        run(args.config.resolve(), args.resume, record_batches=args.record_batches)
     elif args.action == "audit-sizes":
         audit_sizes(args.output.resolve())
     else:

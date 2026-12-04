@@ -28,6 +28,7 @@ import re
 import shutil
 import threading
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,8 @@ class CheckpointMeta:
     git_sha: str | None = None
     git_dirty: bool | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # None on legacy checkpoints: loading must never invent a creation date.
+    created_at_utc: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -140,7 +143,9 @@ class CheckpointManager:
         scheduler_state = _cpu_snapshot(scheduler.state_dict()) if scheduler is not None else None
         dataloader_state_cpu = _cpu_snapshot(dataloader_state) if dataloader_state is not None else None
         rng_state = _snapshot_rng()
-        meta_json = json.dumps(meta.to_dict(), indent=2)
+        saved_meta = meta.to_dict()
+        saved_meta["created_at_utc"] = datetime.now(timezone.utc).isoformat()
+        meta_json = json.dumps(saved_meta, indent=2)
         config_yaml = (
             yaml.safe_dump(config, sort_keys=True, allow_unicode=True) if config is not None else None
         )
@@ -227,7 +232,11 @@ class CheckpointManager:
 
         meta_path = path / "meta.json"
         tmp_path = path / "meta.json.tmp"
-        tmp_path.write_text(json.dumps(meta.to_dict(), indent=2), encoding="utf-8")
+        saved_meta = meta.to_dict()
+        # Validation updates describe the same saved weights. Keep their
+        # original creation time, including unknown dates on legacy weights.
+        saved_meta["created_at_utc"] = json.loads(meta_path.read_text(encoding="utf-8")).get("created_at_utc")
+        tmp_path.write_text(json.dumps(saved_meta, indent=2), encoding="utf-8")
         _fsync_file(tmp_path)
         _publish_move(tmp_path, meta_path, replace=True)
         _fsync_dir(path)

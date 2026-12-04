@@ -60,6 +60,37 @@ def test_gpu_cross_attention_forward_backward_parity(dtype):
         torch.testing.assert_close(x.grad, y.grad, atol=grad_atol, rtol=grad_rtol)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("bitnet", [False, True])
+def test_gpu_segment_attention_deterministic_replay(dtype, bitnet, monkeypatch):
+    """Control reduction order before interpreting candidate gradient differences."""
+    monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    old = torch.are_deterministic_algorithms_enabled()
+    warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    try:
+        torch.use_deterministic_algorithms(True)
+        torch.manual_seed(42)
+        module = CrossAttention(64, 4, 1e-5, bitnet, "int8", 1).to(device="cuda", dtype=dtype)
+        q = torch.randn(1, 4, 2, 64, device="cuda", dtype=dtype, requires_grad=True)
+        kv = torch.randn(1, 1024, 64, device="cuda", dtype=dtype, requires_grad=True)
+        pid = torch.arange(4, device="cuda").repeat_interleave(256)[None]
+        valid = torch.ones_like(pid, dtype=torch.bool)
+        upstream = torch.randn_like(q)
+        def run():
+            module.zero_grad(set_to_none=True)
+            q.grad = kv.grad = None
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
+                output = module.forward_segments(q, kv, pid, valid)
+            output.backward(upstream)
+            return [output.detach().clone(), q.grad.clone(), kv.grad.clone(),
+                    *[p.grad.clone() for p in module.parameters()]]
+        first, second = run(), run()
+        for a, b in zip(first, second):
+            torch.testing.assert_close(a, b, atol=0, rtol=0)
+    finally:
+        torch.use_deterministic_algorithms(old, warn_only=warn_only)
+
+
 @pytest.mark.parametrize("mode", ["static", "entropy", "entropy_char"])
 def test_gpu_recompute_context_parity(mode):
     torch.manual_seed(18)

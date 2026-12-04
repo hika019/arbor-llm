@@ -6,6 +6,7 @@ They are synthetic benchmark inputs, not replacement entropy patching rules.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -27,9 +28,14 @@ def main():
     p.add_argument('--bytes', type=int, default=8192)
     p.add_argument('--repeats', type=int, default=10)
     p.add_argument('--entropy-chunk', type=int, default=1024)
+    p.add_argument('--deterministic', action='store_true',
+                   help='Diagnostic deterministic reductions; not a production speed default')
     args = p.parse_args()
     if not torch.cuda.is_available():
         raise RuntimeError('CUDA required')
+    if args.deterministic:
+        os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+        torch.use_deterministic_algorithms(True)
     torch.manual_seed(42)
     cfg = resolve_entropy_lm_reference(yaml.safe_load(args.config.read_text()), args.config)
     effective = dict(cfg['model'], global_attn_impl='sdpa')
@@ -56,6 +62,8 @@ def main():
                    valid_target_bytes=args.bytes, patches=count, batch=1,
                    patch_lengths=lengths.tolist(), global_attention='sdpa (explicit execution override)',
                    bitlinear='existing eager STE reference; no optimizer, no production compile/autotune',
+                   deterministic_algorithms=torch.are_deterministic_algorithms_enabled(),
+                   cublas_workspace_config=os.environ.get('CUBLAS_WORKSPACE_CONFIG'),
                    competition='separate host worker and CUDA stream, as in PrefetchedPacker; includes host submission contention',
                    warmups=1, repeats=args.repeats, entropy_chunk=args.entropy_chunk, measurements={})
     args.output.parent.mkdir(parents=True, exist_ok=True)
