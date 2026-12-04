@@ -54,3 +54,4 @@ nohup.out
 .torch_extensions/
 !arbor_training_efficiency_notes.md
 !arbor_attention_time_20260914.md
+!docs/development_review_20261204.md

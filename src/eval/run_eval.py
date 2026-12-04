@@ -35,7 +35,7 @@ def main() -> int:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     with torch.device(device):  # 初期値は checkpoint で上書きするので device 上で直接作る
-        model = build_arbor(cfg["model"])
+        model = build_arbor(cfg["model"], load_entropy_weights=False)
     model = model.to(dtype=torch.bfloat16)
 
     ckpt = CheckpointManager(cfg["checkpoint"]["dir"], async_save=False)

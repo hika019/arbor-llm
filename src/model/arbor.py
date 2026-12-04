@@ -1220,6 +1220,11 @@ class _LayerKVCache:
         return self.k, self.v
 
     def trim(self, max_tokens: int) -> None:
+        if max_tokens < 0:
+            raise ValueError("max_tokens must be >= 0")
+        if max_tokens == 0:
+            self.k = self.v = None
+            return
         if self.k is None or self.k.size(2) <= max_tokens:
             return
         self.k = self.k[:, :, -max_tokens:].contiguous()
@@ -1605,6 +1610,7 @@ class ArborByteGenerator:
 
     def reset(self) -> None:
         self.byte_ids: list[int] = []
+        self.doc_start = 0
         self.cur_patch: list[int] = []
         self.n_global = 0
         self.g_caches = [_LayerKVCache() for _ in self.m.global_layers]
@@ -1638,6 +1644,21 @@ class ArborByteGenerator:
 
     def _append_byte(self, byte_id: int) -> torch.Tensor:
         """1 byte 進めて、その位置の next-byte logits (vocab,) を返す."""
+        if self.byte_ids and self.byte_ids[-1] == self.cfg.eos_token_id:
+            # Full forward isolates Arbor documents, including hash/residual
+            # paths. ByteLM deliberately retains the lane history, as it does
+            # in boundary_entropy and PatchPacker (TRAIN-04).
+            self.doc_start = len(self.byte_ids)
+            self.enc_caches = [_LayerKVCache() for _ in self.m.encoder_layers]
+            self.dec_caches = [_LayerKVCache() for _ in self.m.decoder_layers]
+            # Full global masking always exposes position 0 (the shared BOS),
+            # not the new document's shifted BOS key. Keep that exact anchor.
+            for cache in self.g_caches:
+                cache.k = cache.k[:, :, :1].contiguous()
+                cache.v = cache.v[:, :, :1].contiguous()
+            self.cur_patch = []
+            self.cur_enc = [[] for _ in self.m.encoder_layers]
+            self._push_global(self.m.global_bos.view(1, 1, -1), document_bos=True)
         mode = self.cfg.patching_mode
         if mode == "entropy_char":
             # 境界判定にこの byte を読んだ後のエントロピー (多バイト文字の 2 byte 目の予測) も使う
@@ -1664,7 +1685,8 @@ class ArborByteGenerator:
 
         pos = len(self.byte_ids) - 1
         window = self.cfg.local_attn_window
-        tail = torch.tensor([self.byte_ids[-self._hash_span:]], dtype=torch.long, device=self.device)
+        tail_start = max(self.doc_start, len(self.byte_ids) - self._hash_span)
+        tail = torch.tensor([self.byte_ids[tail_start:]], dtype=torch.long, device=self.device)
         x = self.m.embed(tail, torch.zeros_like(tail))[:, -1:].to(self.dtype)
         for i, (layer, cache) in enumerate(zip(self.m.encoder_layers, self.enc_caches)):
             if window is not None:
@@ -1707,10 +1729,17 @@ class ArborByteGenerator:
             )
         return self.prev_entropy > cfg.entropy_threshold
 
-    def _push_global(self, g_in: torch.Tensor) -> None:
+    def _push_global(self, g_in: torch.Tensor, *, document_bos: bool = False) -> None:
         g = g_in.to(self.dtype)
         for layer, cache in zip(self.m.global_layers, self.g_caches):
-            g = layer(g, kv_cache=cache, pos_offset=self.n_global)
+            mask = (
+                torch.tensor([[[[True, False]]]], device=self.device)
+                if document_bos else None
+            )
+            g = layer(g, attn_mask=mask, kv_cache=cache, pos_offset=self.n_global)
+            if document_bos:
+                cache.k = cache.k[:, :, :1].contiguous()
+                cache.v = cache.v[:, :, :1].contiguous()
         self.n_global += 1
         out = self.m.global_to_local(self.m.global_norm(g))
         self.g_cur = out.unflatten(-1, (self.cfg.cross_attn_k, self.cfg.local_hidden_size))
@@ -1751,23 +1780,69 @@ class ArborByteGenerator:
             self._append_byte(byte_id)
 
 
-def build_arbor(model_cfg: dict[str, Any]) -> ArborModel:
+def build_arbor(
+    model_cfg: dict[str, Any], *, load_entropy_weights: bool = True,
+) -> ArborModel:
     """config dict (configs/*.yaml の model 節) から構築する.
 
-    patching_mode=entropy で entropy_model_ckpt が指定され、かつ存在する場合は
-    そこから凍結 ByteLM の重みを読む (arbor 自体の checkpoint から resume する
-    場合は、その後の strict ロードで上書きされるので二重指定でも安全)。
+    entropy 系の新規実行には学習済み ByteLM が必須。
+    Arbor checkpoint を strict 復元する呼び出しだけ load_entropy_weights=False
+    とする。その場合、外部 ByteLM checkpoint は存在しても参照しない。
     """
     cfg = ArborConfig.from_dict(model_cfg)
+    if load_entropy_weights and cfg.patching_mode in ENTROPY_MODES:
+        from pathlib import Path
+
+        if not cfg.entropy_model_ckpt:
+            raise ValueError("entropy_model_ckpt is required for a fresh entropy run")
+        if not (Path(cfg.entropy_model_ckpt) / "model.safetensors").is_file():
+            raise FileNotFoundError(
+                f"entropy_model_ckpt={cfg.entropy_model_ckpt}: model.safetensors is required"
+            )
+        if (cfg.entropy_model or {}).get("vocab_size", 260) != cfg.vocab_size:
+            raise ValueError("entropy_model vocab_size must match Arbor vocab_size")
     model = ArborModel(cfg)
 
-    if cfg.patching_mode in ENTROPY_MODES and cfg.entropy_model_ckpt:
+    if load_entropy_weights and cfg.patching_mode in ENTROPY_MODES:
         from pathlib import Path
 
         from safetensors.torch import load_file as safe_load
 
         ckpt = Path(cfg.entropy_model_ckpt)
         weights_file = ckpt / "model.safetensors"
+        config_file = ckpt / "config.yaml"
+        if config_file.is_file():
+            import yaml
+
+            saved = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+            saved_model = saved["model"]
+            if saved_model.get("arch") != "byte_lm":
+                raise ValueError(f"entropy_model_ckpt must contain arch=byte_lm: {config_file}")
+            # Shapes alone cannot detect changes to RoPE, window, activation
+            # or quantization, all of which change entropy/boundary semantics.
+            def semantics(c):
+                h = c["hidden_size"]
+                heads = c.get("num_heads", 8)
+                defaults = dict(
+                    vocab_size=260, hidden_size=h, num_heads=heads,
+                    num_kv_heads=heads, intermediate_size=4 * h, num_hidden_layers=4,
+                    attention_window=None, norm_eps=1e-5, rope_theta=500000.0,
+                    bitnet=False, activation_precision="int8", sub_norm=False,
+                    ffn_activation="swiglu",
+                )
+                return {key: c.get(key, value) for key, value in defaults.items()}
+
+            expected, actual = semantics(cfg.entropy_model), semantics(saved_model)
+            mismatch = {k: (actual[k], expected[k]) for k in expected if actual[k] != expected[k]}
+            if mismatch:
+                raise ValueError(f"entropy_model_ckpt architecture mismatch (saved, requested): {mismatch}")
+            data = saved.get("data", {})
+            for key, expected_id in (
+                ("byte_offset", BYTE_OFFSET), ("eos_token_id", cfg.eos_token_id),
+                ("pad_token_id", cfg.pad_token_id),
+            ):
+                if data.get(key, expected_id) != expected_id:
+                    raise ValueError(f"entropy_model_ckpt token convention mismatch: {key}")
         if weights_file.exists():
             size_mb = weights_file.stat().st_size / 2**20
             t0 = time.perf_counter()
@@ -1788,10 +1863,7 @@ def build_arbor(model_cfg: dict[str, Any]) -> ArborModel:
                 f"in {time.perf_counter() - t0:.1f}s"
             )
         else:
-            print(
-                f"[arbor] WARNING: entropy_model_ckpt={ckpt} に model.safetensors が無い。"
-                "重みは未初期化 (arbor checkpoint から resume するなら問題ない)"
-            )
+            raise FileNotFoundError(f"entropy_model_ckpt={ckpt}: model.safetensors is required")
 
     counts = model.num_parameters()
     from src.model.bitlinear import BitLinear

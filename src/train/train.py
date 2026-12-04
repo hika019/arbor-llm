@@ -122,7 +122,16 @@ def _torchrun_env(*, require_local_rank: bool = True) -> tuple[int, int, int] | 
 
 def initialize_distributed() -> None:
     """Initialize the default process group when launched under torchrun."""
-    if _torchrun_env(require_local_rank=False) is None:
+    launch = _torchrun_env(require_local_rank=False)
+    if (launch is not None and launch[1] > 1) or (
+        torch.distributed.is_available() and torch.distributed.is_initialized()
+        and torch.distributed.get_world_size() > 1
+    ):
+        raise RuntimeError(
+            "Single GPU training only: WORLD_SIZE > 1 is unsupported; "
+            "gradient synchronization and data sharding are not implemented"
+        )
+    if launch is None:
         return
     if not torch.distributed.is_available() or torch.distributed.is_initialized():
         return
@@ -466,6 +475,33 @@ def resolve_entropy_lm_reference(cfg: dict, arbor_config_path: Path) -> dict:
 
 def config_hash(cfg: dict) -> str:
     return hashlib.sha256(yaml.safe_dump(cfg, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def entropy_patching_metadata(model: torch.nn.Module, compute_dtype: torch.dtype) -> dict | None:
+    """Fingerprint the weights actually used, after init/resume and dtype conversion."""
+    entropy_model = getattr(model, "entropy_model", None)
+    if entropy_model is None:
+        return None
+    digest = hashlib.sha256()
+    for name, tensor in sorted(entropy_model.state_dict().items()):
+        value = tensor.detach().cpu().contiguous()
+        digest.update(json.dumps([name, str(value.dtype), list(value.shape)]).encode())
+        digest.update(value.view(torch.uint8).numpy().tobytes())
+    cfg = model.cfg
+    return {
+        "weight_sha256": digest.hexdigest(),
+        "compute_dtype": str(compute_dtype),
+        "mode": cfg.patching_mode,
+        "threshold": cfg.entropy_threshold,
+        "min_patch_len": cfg.min_patch_len,
+        "max_patch_len": cfg.max_patch_len,
+        "entropy_char_rest": cfg.entropy_char_rest,
+        "entropy_model": cfg.entropy_model,
+        "eos_token_id": cfg.eos_token_id,
+        "pad_token_id": cfg.pad_token_id,
+        "context_policy": "source_lane_continuous_including_eos",
+        "physical_patch_limit": cfg.max_bytes,
+    }
 
 
 def _git_output(args: list[str], cwd: Path) -> str | None:
@@ -1465,7 +1501,11 @@ def main() -> int:
     print("[train] building model...")
     timing_mark("before_model_build", device)
     t0 = time.perf_counter()
-    model = build_model(cfg["model"]).to(device=device, dtype=param_dtype)
+    build_kwargs = (
+        {"load_entropy_weights": not bool(args.resume or args.init_from)}
+        if arch == "arbor" else {}
+    )
+    model = build_model(cfg["model"], **build_kwargs).to(device=device, dtype=param_dtype)
     print(f"[train] model built and moved to {device} in {time.perf_counter() - t0:.1f}s")
     timing_mark("model_build_to_device", device)
     # checkpoint 保存とサンプル生成は compile 前のモデルで行う
@@ -1779,6 +1819,7 @@ def main() -> int:
     effective_cfg["checkpoint"]["dir"] = str(ckpt_dir)
     cfg_hash = config_hash(effective_cfg)
     run_info = run_metadata(args, device)
+    run_info["entropy_patching"] = entropy_patching_metadata(base_model, compute_dtype)
     save_every = ckpt_cfg["save_every_steps"]
     grad_accum = accum_schedule.final_accum
     if not accum_schedule.is_constant:

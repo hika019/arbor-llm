@@ -40,7 +40,7 @@ def _load_model(ckpt_dir: Path, device: torch.device, dtype: torch.dtype):
     meta = json.loads((ckpt_dir / "meta.json").read_text())
 
     with torch.device(device):  # 初期値は checkpoint で上書きするので device 上で直接作る
-        model = build_arbor(cfg["model"])
+        model = build_arbor(cfg["model"], load_entropy_weights=False)
     model = model.to(dtype=dtype)
     weights = load_file(str(ckpt_dir / "model.safetensors"), device=str(device))
     if any(k.startswith("_orig_mod.") for k in weights):

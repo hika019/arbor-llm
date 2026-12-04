@@ -773,10 +773,8 @@ checkpoint:
         "vocab_size": 260,
         "hidden_size": 128,
     }
-    assert (
-        resolved["model"]["entropy_model_ckpt"]
-        == "checkpoints/entropy_lm/latest"
-    )
+    from pathlib import Path
+    assert Path(resolved["model"]["entropy_model_ckpt"]) == Path("checkpoints/entropy_lm/latest")
     assert "entropy_model" not in cfg["model"]
 
 

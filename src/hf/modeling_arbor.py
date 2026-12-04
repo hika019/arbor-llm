@@ -114,7 +114,7 @@ class ArborForCausalLM(PreTrainedModel, GenerationMixin):
         import importlib
 
         arbor = importlib.import_module("arbor_model.arbor")
-        self.model = arbor.build_arbor(config.to_arbor_dict())
+        self.model = arbor.build_arbor(config.to_arbor_dict(), load_entropy_weights=False)
         self.post_init()  # transformers が要求する内部属性 (tied weights 等) を設定
 
     def forward(
