@@ -52,8 +52,8 @@ def _ids(text: str) -> list[int]:
 def _build_seqs(docs: list[MCDoc], prefix: str) -> list[_Seq]:
     seqs: list[_Seq] = []
     for d_i, doc in enumerate(docs):
-        for c_i, choice in enumerate(doc.choices):
-            context, continuation = format_doc(doc, choice)
+        for c_i in range(len(doc.choices)):
+            context, continuation = format_doc(doc, c_i)
             ctx_ids = _ids(prefix + context)
             tgt_ids = _ids(continuation)
             if not tgt_ids:
@@ -104,7 +104,7 @@ def _score_fixed(
     x = x.to(device, non_blocking=True)
     labels = labels.to(device, non_blocking=True)
 
-    use_autocast = device.type == "cuda" and dtype in (torch.bfloat16, torch.float16)
+    use_autocast = dtype in (torch.bfloat16, torch.float16)
     ctx = torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else torch.no_grad()
     with ctx:
         logits = model(x).logits

@@ -3,8 +3,8 @@
 # 新規:   python -m src.train.train --config configs/arbor.yaml
 # 再開:   python -m src.train.train --config configs/arbor.yaml --resume latest
 #
-# 8192 bytes ≈ 2k BPE トークン等価 (日本語 ~2,700 文字)。static patching
-# (16 bytes/patch) なので global は512 patches。実効バッチは64 seq=524k bytes/update。
+# entropy patching (BLT と同じ絶対値判定、長さ上限なし)。1 系列は seq_patches 個の patch。
+# 閾値ごとの統計: python scripts/show_entropy_threshold_stats.py
 #
 # このbranchの既定値はCUDA sm89+専用。非対応deviceへは暗黙フォールバックしない。
 # MPS/CPUで使う場合は global_attn_impl: sdpa / bitlinear_compute_mode: off を明示する。
@@ -12,48 +12,48 @@
 run_name: arbor2_1b_8k_lowbit
 seed: 42
 
-# model.patching_mode を entropy に変えた時だけ参照する。ByteLM の model 定義を
+# entropy 系の patching_mode で参照する。ByteLM の model 定義を
 # Arbor 側へ複製せず、このファイルから自動読込する。
 entropy_lm_config: entropy_lm.yaml
 
 model:
   vocab_size: 260               # 256 bytes + 特殊 4 (BOE/BOS/EOS/PAD)
-  # patching_mode: 一定 byte で区切る (entropy 不使用) なら static のまま。
-  #   static  … patch_size byte 固定で区切る (これが「一定 byte 区切り」)
-  #   utf8    … UTF-8 文字境界で区切る (min/max_patch_len 有効)
-  #   space   … 空白/改行直後で区切る (min/max_patch_len 有効)
-  #   entropy … ByteLM の予測エントロピー閾値で区切る (entropy_lm_config 必須)
-  patching_mode: static         # choices: static | utf8 | space | entropy
-  patch_size: 16                # static 専用: 1 patch = N byte。8192/16=512 global patches
-  # patch 表現の pooling。
-  #   concat … patch 内 byte を連結して p*dl→dg 射影 (static 専用。動的モードはエラー)
-  #   mean/max … patch_size 非依存の固定 local_hidden dim projection
-  # 小型 Arbor A/B (2026-09-14, 効率化メモ §8): concat が mean に mean_bpb −0.031 (全ドメイン)。
-  # 1B では +25M FP params / +1.2% step 時間 / +0.2 GiB。
-  patch_pooling: concat         # choices: concat | mean | max
-  min_patch_len: 3              # utf8/space/entropy 専用。range: 1..max_patch_len
-  max_patch_len: 16             # utf8/space/entropy 専用。range: >=min_patch_len
-  entropy_threshold: 2.0        # entropy 専用: 次 byte H (nats)。range: >0 (小さいほど細切れ)
-  max_bytes: 8192               # 学習 context (bytes)。static では patch_size の倍数
+  # patching_mode: patch の区切り方。区切った後の処理 (BLT の local encoder / decoder) は共通。
+  #   static       … patch_size byte ごと (と文書先頭) で区切る
+  #   utf8 / space … UTF-8 文字先頭 / 空白・改行直後を候補にする (min/max_patch_len 有効)
+  #   entropy / entropy_char … ByteLM の予測エントロピーで区切る (entropy_lm_config 必須)
+  patching_mode: entropy        # choices: static | utf8 | space | entropy | entropy_char
+  patch_size: 16                # static 専用: 1 patch = N byte
+  min_patch_len: 1              # static 以外。range: 1..max_patch_len
+  max_patch_len: null           # static 以外。null = 上限なし
+  entropy_threshold: 2.0        # entropy 系専用。ByteLM を変えたら決め直す
+  seq_patches: 512              # global の系列長
+  max_bytes: 8192               # 1 系列の byte の枠。系列 byte の p99 (閾値 2.0 で約 7900)
   # ---- global (patch 階層, BitLinear) ----
   hidden_size: 2048
   num_heads: 16
   num_kv_heads: 4               # GQA
   intermediate_size: 5632       # ReLU² gated FFN
   num_hidden_layers: 20
-  # ---- local (byte 階層, BitLinear) ----
+  # ---- local (byte 階層、BLT の local encoder / decoder) ----
   local_hidden_size: 768
   local_num_heads: 12
   local_num_kv_heads: 12
   local_intermediate_size: 2048
-  num_local_encoder_layers: 1   # local は全 byte 位置で計算するため層を薄くして budget を global へ
+  num_local_encoder_layers: 1   # hash n-gram があれば encoder は 1 層で足りる (BLT 論文 Table 9)
   num_local_decoder_layers: 2
+  local_attn_window: null       # encoder / decoder の byte 層の causal 窓。null = 文書内の全文脈
+  # ---- cross-attention / hash n-gram (BLT) ----
+  cross_attn_k: 2               # patch あたりの query 数。k * local_hidden_size (1536) を hidden_size へ射影
+  cross_attn_heads: 12
+  decoder_cross_attn_all_layers: true  # decoder の全層の前に cross-attention (BLT 論文 Table 7 の最良)
+  hash_ngram_sizes: [3, 4, 5, 6, 7, 8]
+  hash_ngram_vocab: 50000       # n ごとの表の行数
   # ---- 共通 ----
-  # RoPE。global は max_patches (static 8k/patch16 = 512) 位置しか見ないため、
+  # RoPE。global は seq_patches (512) 位置しか見ないため、
   # 128k 長文脈向けの theta=500000 は大半の次元の波長が文脈長を桁で超え、位置
   # 分解能を潰す (#1: 長距離一貫性が育たない疑い)。系列長相応の値へ下げる。
   #   A/B: 旧挙動へ戻すなら rope_theta_global を 500000.0 にする。
-  # local は patch 内 (static) / flat バイト列 (dynamic) を見るので従来値を維持。
   rope_theta: 500000.0          # 個別未指定の層のfallback (= local に適用)
   rope_theta_global: 10000.0    # #1: 512 patch 位置に見合う theta
   rope_theta_local: 500000.0    # local は従来どおり
@@ -131,7 +131,7 @@ data:
   eos_token_id: 2
   pad_token_id: 3
   shuffle_buffer: 2000
-  context_length: 8192          # bytes。patch_size の倍数にする
+  context_length: 8192          # dataloader の chunk の byte 数 (系列の長さは model.seq_patches / max_bytes)
   num_workers: 0                # 正確 resume は単一プロセス前提
   pin_memory: true
 
@@ -173,8 +173,7 @@ optim:
   weight_decay_decay_phase: 0.0 # wsd: decay 区間の weight decay (BitNet 公式は 0)
   min_lr_ratio: 0.02            # lr 下限 = ピークの 2% (0 で従来の完全減衰)
   warmup_steps: 1000
-  total_steps: 230000           # grad_accum_steps の schedule 込みで 105GB (= 旧 200k step × 524k bytes)。
-                                # 延長するなら decay 開始 (step ~194k) より前に増やす
+  total_bytes: 105000000000     # 消費 byte 数で LR の進行と終了を決める。延長は decay 開始 (84GB) より前に
 
 # ---- スループット ----
 speed:
@@ -202,12 +201,13 @@ speed:
   bitlinear_ternary_tuning_warmup: 10
   bitlinear_ternary_tuning_iters: 30
   bitlinear_ternary_tuning_verbose: false
-  bitlinear_ternary_wgrad_backend: fp8 # choices: int8 | fp8 | auto。autoはN>=KでFP8、それ以外はINT8。
+  bitlinear_ternary_wgrad_backend: int8_block # choices: int8_block (token block scale の INT8、sm80+) | fp8 (tensorwise e4m3、sm89+)
   bitnet_weight_cache: full     # int8/ternary は全 BitLinear の low-bit cache が必須
   bitnet_weight_cache_gib: 3.25 # INT8 ternary + FP8(N×K/K×N)両layout用
   bitnet_weight_cache_min_numel: 0
   sync_each_step: false         # 毎 step synchronize しない (ログ/保存時の scalar 化で同期)
   micro_batch_size: 2           # patch16 + local 1/2層で余裕があれば 4 も A/B 候補
+  byte_buckets: [4096, 6144, 8192]  # 系列の byte 長の枠 (最後は model.max_bytes)。batch の最長の行が入る最小の枠へ PAD
   # 固定値 (例: 32) か [[step, accum], ...] の step 関数 (batch size warmup, Ai2 "Critical Batch Size
   # Revisited": 序盤は臨界 batch が小さいので小さく始める)。VRAM には影響しない (micro_batch_size が決める)。
   # lr schedule の進行は消費 bytes 割合で測る。ByteLM A/B (2026-09-14): 1→2→4 warmup は固定より bpb -0.043。

@@ -4,13 +4,22 @@
 
 namespace {
 
+// 境界規則は src/model/arbor.py の _patch_starts_reference (CPU) と完全に同じ。
+//   - 位置 0 は必ず patch 先頭。patch は最長 max_len。
+//   - force[p] (文書先頭) は min_len を無視して区切る候補。
+//   - raw[p] は run >= min_len のときだけ候補。
+//   - soft_len > 0 (entropy_char) なら、run >= soft_len の文字先頭 (char_start) も候補にして
+//     max_len 到達前に文字の境目で区切る。
 __global__ void patch_starts_kernel(
     const bool* __restrict__ raw,
+    const bool* __restrict__ force,
+    const bool* __restrict__ char_start,
     bool* __restrict__ starts,
     int64_t rows,
     int64_t cols,
     int64_t min_len,
-    int64_t max_len
+    int64_t max_len,
+    int64_t soft_len
 ) {
     int64_t row = blockIdx.x;
     if (row >= rows || threadIdx.x != 0) {
@@ -21,16 +30,12 @@ __global__ void patch_starts_kernel(
     int64_t i = 0;
     while (i < cols) {
         starts[base + i] = true;
-
-        const int64_t lo = i + min_len;
-        if (lo >= cols) {
-            break;
-        }
-
         const int64_t hi = min(i + max_len, cols);
+        const int64_t lo = i + min_len;
         int64_t next = hi;
-        for (int64_t p = lo; p < hi; ++p) {
-            if (raw[base + p]) {
+        for (int64_t p = i + 1; p < hi; ++p) {
+            if (force[base + p] || (p >= lo && raw[base + p]) ||
+                (soft_len > 0 && p >= lo && p - i >= soft_len && char_start[base + p])) {
                 next = p;
                 break;
             }
@@ -41,11 +46,17 @@ __global__ void patch_starts_kernel(
 
 }  // namespace
 
-torch::Tensor patch_starts_cuda(torch::Tensor raw, int64_t min_len, int64_t max_len) {
-    TORCH_CHECK(raw.is_cuda(), "raw must be a CUDA tensor");
-    TORCH_CHECK(raw.scalar_type() == torch::kBool, "raw must be bool");
+torch::Tensor patch_starts_cuda(
+    torch::Tensor raw, torch::Tensor force, torch::Tensor char_start, int64_t min_len,
+    int64_t max_len, int64_t soft_len
+) {
+    TORCH_CHECK(raw.is_cuda() && force.is_cuda() && char_start.is_cuda(), "inputs must be CUDA tensors");
+    TORCH_CHECK(raw.scalar_type() == torch::kBool && force.scalar_type() == torch::kBool &&
+                char_start.scalar_type() == torch::kBool, "inputs must be bool");
     TORCH_CHECK(raw.dim() == 2, "raw must be rank-2 (B, T)");
-    TORCH_CHECK(raw.is_contiguous(), "raw must be contiguous");
+    TORCH_CHECK(raw.sizes() == force.sizes() && raw.sizes() == char_start.sizes(), "shape mismatch");
+    TORCH_CHECK(raw.is_contiguous() && force.is_contiguous() && char_start.is_contiguous(),
+                "inputs must be contiguous");
     TORCH_CHECK(min_len > 0, "min_len must be positive");
     TORCH_CHECK(max_len >= min_len, "max_len must be >= min_len");
 
@@ -59,11 +70,14 @@ torch::Tensor patch_starts_cuda(torch::Tensor raw, int64_t min_len, int64_t max_
     const c10::cuda::CUDAGuard device_guard(raw.device());
     patch_starts_kernel<<<rows, 1, 0, at::cuda::getCurrentCUDAStream()>>>(
         raw.data_ptr<bool>(),
+        force.data_ptr<bool>(),
+        char_start.data_ptr<bool>(),
         starts.data_ptr<bool>(),
         rows,
         cols,
         min_len,
-        max_len
+        max_len,
+        soft_len
     );
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return starts;

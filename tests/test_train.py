@@ -7,7 +7,6 @@ import pytest
 import torch
 
 from src.train.train import resolve_precision
-from src.train.train import resolve_autocast
 from src.train.train import resolve_entropy_lm_reference
 from src.train.train import adapt_config_for_device
 from src.train.train import resolve_bitlinear_compute_mode
@@ -139,50 +138,21 @@ def test_resolve_precision_bf8_is_explicit_error_not_silent():
         resolve_precision("bf8")
 
 
-def test_resolve_autocast_requires_real_bool():
-    assert resolve_autocast({}, True) is True
-    assert resolve_autocast({"autocast": False}, True) is False
-    with pytest.raises(TypeError, match="speed.autocast"):
-        resolve_autocast({"autocast": "false"}, True)
+@pytest.mark.parametrize("value", [True, False])
+def test_speed_autocast_is_removed(value):
+    with pytest.raises(ValueError, match="speed.autocast は廃止"):
+        adapt_config_for_device({"speed": {"autocast": value}}, torch.device("cpu"))
 
 
-def test_mps_adaptation_preserves_model_optimizer_and_effective_batch():
-    cfg = {
-        "model": {
-            "bitnet": True,
-            "patching_mode": "static",
-            "hidden_size": 2048,
-            "gradient_checkpointing": False,
-        },
-        "optim": {
-            "optimizer": "adamw",
-            "state_precision": "int8",
-            "lr": 1e-3,
-        },
-        "speed": {"micro_batch_size": 2, "grad_accum_steps": 32},
-        "validation": {"micro_batch_size": 2},
-    }
-
-    resolved = adapt_config_for_device(cfg, torch.device("mps"))
-
-    assert resolved["model"]["bitnet"] is True
-    assert resolved["model"]["patching_mode"] == "static"
-    assert resolved["model"]["hidden_size"] == 2048
-    assert resolved["model"]["gradient_checkpointing"] is True
-    assert resolved["optim"] == cfg["optim"]
-    assert resolved["speed"]["micro_batch_size"] == 1
-    assert resolved["speed"]["grad_accum_steps"] == 64
-    assert resolved["validation"]["micro_batch_size"] == 1
-    assert cfg["model"]["gradient_checkpointing"] is False
-
-
-def test_cuda_adaptation_does_not_change_config():
+@pytest.mark.parametrize("device", ["cuda", "mps", "cpu"])
+def test_adaptation_does_not_change_config(device):
     cfg = {
         "model": {"gradient_checkpointing": False},
         "optim": {"optimizer": "adamw", "state_precision": "fp32"},
-        "speed": {"micro_batch_size": 2, "grad_accum_steps": 32},
+        "speed": {"micro_batch_size": 2, "grad_accum_steps": [[0, 8], [1000, 32]]},
+        "validation": {"micro_batch_size": 2},
     }
-    assert adapt_config_for_device(cfg, torch.device("cuda")) == cfg
+    assert adapt_config_for_device(cfg, torch.device(device)) == cfg
 
 
 def test_attention_auto_is_rejected_instead_of_falling_back():
@@ -624,14 +594,13 @@ def test_compiled_train_eager_validation_compiled_train_cuda():
         {
             "vocab_size": 260,
             "patch_size": 4,
-            "patch_pooling": "mean",
             "max_bytes": 64,
             "hidden_size": 32,
             "num_heads": 4,
             "num_kv_heads": 2,
             "intermediate_size": 64,
             "num_hidden_layers": 1,
-            "local_hidden_size": 16,
+            "local_hidden_size": 32,
             "local_num_heads": 2,
             "local_num_kv_heads": 2,
             "local_intermediate_size": 32,
@@ -713,14 +682,13 @@ def test_cudagraph_train_does_not_rerecord_after_cache_refresh_cuda():
         {
             "vocab_size": 260,
             "patch_size": 4,
-            "patch_pooling": "mean",
             "max_bytes": 64,
             "hidden_size": 32,
             "num_heads": 4,
             "num_kv_heads": 2,
             "intermediate_size": 64,
             "num_hidden_layers": 1,
-            "local_hidden_size": 16,
+            "local_hidden_size": 32,
             "local_num_heads": 2,
             "local_num_kv_heads": 2,
             "local_intermediate_size": 32,
@@ -1121,3 +1089,87 @@ def test_threaded_batch_prefetcher_close_unblocks_full_buffer():
     _drain(pf, 3)
     pf.close()  # worker が buffer 満杯待ちでも deadlock しない
     assert not pf._thread.is_alive()
+
+
+def test_resolve_param_dtype():
+    import torch
+
+    from src.train.train import resolve_param_dtype
+
+    assert resolve_param_dtype(None, torch.bfloat16) is torch.bfloat16      # 未指定は純 bf16
+    assert resolve_param_dtype("fp32", torch.bfloat16) is torch.float32     # fp32 保持 + bf16 計算
+    assert resolve_param_dtype("bf16", torch.bfloat16) is torch.bfloat16
+    with pytest.raises(ValueError):
+        resolve_param_dtype("bf16", torch.float32)                          # 計算より低精度は不可
+    with pytest.raises(ValueError):
+        resolve_param_dtype("int8", torch.bfloat16)
+
+
+def test_training_length_requires_exactly_one_of_bytes_or_steps():
+    from src.train.train import training_length
+
+    assert training_length({"total_bytes": 1000}) == (1000, None)
+    assert training_length({"total_steps": 10}) == (None, 10)
+    for bad in ({}, {"total_bytes": 1, "total_steps": 1}):
+        with pytest.raises(ValueError, match="どちらか一方"):
+            training_length(bad)
+
+
+@pytest.mark.parametrize("max_norm", [None, 0.05])
+def test_microbatches_with_different_valid_labels_match_one_batch(max_norm):
+    """固定分母の backward + 有効 label 数の補正 = 全 byte を等重みにした 1 batch の勾配 (clip 込み)."""
+    from src.train.train import scale_and_clip_grads_
+
+    torch.manual_seed(0)
+    head = torch.nn.Linear(8, 5)
+    x = torch.randn(3, 6, 8)
+    labels = torch.randint(0, 5, (3, 6))
+    labels[0, 1:] = -100   # micro 0 は有効 1 個、micro 2 は 6 個
+    labels[1, 3:] = -100
+
+    ref = torch.nn.functional.cross_entropy(head(x).flatten(0, 1), labels.flatten(), ignore_index=-100)
+    ref_grads = torch.autograd.grad(ref, list(head.parameters()))
+    if max_norm:
+        norm = torch.linalg.vector_norm(torch.stack([g.norm() for g in ref_grads]))
+        ref_grads = [g * min(1.0, max_norm / (float(norm) + 1e-6)) for g in ref_grads]
+
+    head.zero_grad()
+    grad_accum = labels.size(0)
+    valid = None
+    for m in range(grad_accum):
+        loss = torch.nn.functional.cross_entropy(
+            head(x[m]), labels[m], ignore_index=-100, reduction="sum",
+        ) / (grad_accum * labels[m].numel())
+        loss.backward()
+        n = (labels[m] != -100).sum()
+        valid = n if valid is None else valid + n
+    scale_and_clip_grads_(head.parameters(), grad_accum * labels[0].numel() / valid.float(), max_norm)
+    for p, want in zip(head.parameters(), ref_grads):
+        assert torch.allclose(p.grad, want, atol=1e-6)
+
+
+def test_fixed_denominator_weights_bytes_equally_across_frame_lengths():
+    """枠の長さが違う micro-batch でも、step 共通の固定分母 + 有効 label 数の補正で全 byte 等重み."""
+    from src.train.train import scale_and_clip_grads_
+
+    torch.manual_seed(1)
+    head = torch.nn.Linear(8, 5)
+    micro = [(torch.randn(1, 4, 8), torch.randint(0, 5, (1, 4))),
+             (torch.randn(1, 9, 8), torch.randint(0, 5, (1, 9)))]
+    micro[1][1][0, 6:] = -100
+    xs = torch.cat([x.flatten(0, 1) for x, _ in micro])
+    ys = torch.cat([y.flatten() for _, y in micro])
+    ref = torch.nn.functional.cross_entropy(head(xs), ys, ignore_index=-100)
+    ref_grads = torch.autograd.grad(ref, list(head.parameters()))
+
+    head.zero_grad()
+    denom = len(micro) * 9  # grad_accum × 行数 × max_bytes
+    valid = None
+    for x, y in micro:
+        loss = torch.nn.functional.cross_entropy(head(x[0]), y[0], ignore_index=-100, reduction="sum") / denom
+        loss.backward()
+        n = (y != -100).sum()
+        valid = n if valid is None else valid + n
+    scale_and_clip_grads_(head.parameters(), denom / valid.float(), None)
+    for p, want in zip(head.parameters(), ref_grads):
+        assert torch.allclose(p.grad, want, atol=1e-6)

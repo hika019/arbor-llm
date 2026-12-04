@@ -86,7 +86,7 @@ def main() -> None:
     ap.add_argument(
         "--ternary-wgrad-backend",
         default=None,
-        choices=["int8", "fp8", "auto"],
+        choices=["int8_block", "fp8"],
         help="packed ternary dW backend。既定は config "
         "speed.bitlinear_ternary_wgrad_backend",
     )
@@ -194,7 +194,7 @@ def main() -> None:
         from src.train.optim import build_optimizer, build_scheduler
 
         opt = build_optimizer(model.parameters(), cfg["optim"], model=model)
-        scheduler = build_scheduler(opt, cfg["optim"])
+        scheduler = build_scheduler(opt, cfg["optim"], progress=lambda step: 0.0)
         print(
             f"[bench] optimizer=config:{type(opt).__name__} "
             f"scheduler={type(scheduler).__name__}"
@@ -211,8 +211,7 @@ def main() -> None:
         n_buf, buf_bytes = prepare_cudagraph_gradient_buffers(model, opt)
         print(f"[bench] cudagraph_grad_buffers=persistent tensors={n_buf} memory={buf_bytes / 2**30:.2f}GiB")
 
-    # train.py と同じく bf16/fp16 は autocast 下で forward する (CUDA のみ)。
-    use_autocast = device.type == "cuda" and dtype != torch.float32
+    use_autocast = dtype != torch.float32
 
     def amp_context():
         if use_autocast:

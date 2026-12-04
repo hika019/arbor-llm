@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import mmap
+import os
 import itertools
 import random
 import time
@@ -20,6 +21,7 @@ from typing import Any, Iterator
 import torch
 from torch.utils.data import DataLoader, IterableDataset
 
+from src.data.eval_split import doc_hash
 from src.data.text_filter import evaluate_text_filter
 from src.data.text_filter import resolve_text_filter_config
 
@@ -35,8 +37,10 @@ class _ResumeState:
 
 # pyarrow の parquet デコードスレッド数。datasets streaming は 1 プロセス内で全 source を
 # 同時に開くので、既定 (CPU 数 = 20) だと source ごとにスレッド分の作業バッファが居座る。
-# 2 で 5000 rows/5s 出るので学習 (数十 rows/s) には十分。
-_ARROW_THREADS = 2
+# 2 で 5000 rows/5s 出るので学習 (数十 rows/s) には十分。環境変数 ARBOR_ARROW_THREADS で上書き。
+_ARROW_THREADS = int(os.environ.get("ARBOR_ARROW_THREADS", "2"))
+# parquet source の読み出し単位 (行)。row group 丸ごと読みを避けて host RAM を抑える
+_PARQUET_BATCH_ROWS = 256
 
 
 def _load_hf_streaming(path: str, name: str | None, split: str | None, spec: dict):
@@ -62,13 +66,47 @@ def _load_hf_streaming(path: str, name: str | None, split: str | None, spec: dic
     if spec.get("revision"):
         kwargs["revision"] = spec["revision"]
     if spec.get("data_files"):
-        kwargs["data_files"] = spec["data_files"]
+        data_files = spec["data_files"]
+        if isinstance(data_files, str) and "://" not in data_files:
+            data_files = os.path.expanduser(data_files)   # ローカルは ~ 表記を許す (マシン間で共通の config)
+        if spec.get("prepare"):
+            # HF から直接読めないデータ (例: ReazonSpeech の書き起こし) を data_files の親ディレクトリに
+            # 用意する。完了印があれば何もしない (src/data/prepare.py)
+            from src.data.prepare import ensure_prepared
+
+            if not isinstance(data_files, str):
+                raise ValueError("prepare を使う source の data_files は 1 つの glob 文字列にすること")
+            ensure_prepared(spec["prepare"], Path(data_files).parent)
+        kwargs["data_files"] = data_files
     builder = load_dataset_builder(path, name=name, **kwargs)
     if isinstance(builder.config, ParquetConfig):
         import pyarrow.dataset as pds
 
         builder.config.fragment_scan_options = pds.ParquetFragmentScanOptions(pre_buffer=False)
+        # 既定の batch は row group 丸ごと (fineweb 系で数万行) かつ全列を展開するため、
+        # 大きい web source 1 つで ~1GB が常駐し、28 source 混合の ByteLM 学習で host RSS が
+        # 21GB に達して止めた (2026-09-26)。使う列だけを小さい batch で読む。
+        builder.config.batch_size = int(spec.get("parquet_batch_rows", _PARQUET_BATCH_ROWS))
+        columns = [spec.get("conversation_column") or spec.get("text_column", "text")]
+        if spec.get("min_score") is not None:
+            columns.append(spec.get("score_column", "score"))
+        builder.config.columns = columns
     return builder.as_streaming_dataset(split=split)
+
+
+def _restart_stream_next_epoch(stream):
+    """読み切った source を次の epoch として頭から読み直す.
+
+    HF IterableDataset は load_state_dict で受け取った状態を覚えていて、epoch が保存時と同じ間は
+    iter() のたびに再適用する。epoch を進めずに iter() し直すと、resume 後は毎周「checkpoint 時点の
+    位置」から再開して前半を二度と読まず、そのたびに shuffle buffer も充填し直していた
+    (ByteLM 学習で 50 step ごとに 3〜4 回 "Loading a state dict of a shuffle buffer" が出て
+    17 万 → 13.5 万 bytes/s、2026-09-26)。set_epoch で epoch を進めれば状態は適用されず、
+    shuffle 順も周ごとに変わる (HF は seed + epoch で shuffle する)。
+    """
+    if hasattr(stream, "set_epoch"):
+        stream.set_epoch(int(getattr(stream, "epoch", 0)) + 1)
+    return iter(stream)
 
 
 class ByteStreamDataset(IterableDataset):
@@ -92,7 +130,8 @@ class ByteStreamDataset(IterableDataset):
                  revision: str | None = None,
                  sft_loss_on: str = "completion",
                  sft_add_eos: bool = True,
-                 patch_align: int = 1) -> None:
+                 contiguous: bool = False,
+                 exclude_doc_hashes: frozenset[bytes] | None = None) -> None:
         """byte_offset: バイト値 b を token id (b + offset) に写す.
 
         BLT は 0..3 を BOE/BOS/EOS/BPE の特殊 ID として使い, 生バイトは
@@ -129,13 +168,12 @@ class ByteStreamDataset(IterableDataset):
         self.skip_samples = skip_samples
         self.sft_loss_on = sft_loss_on          # completion | all
         self.sft_add_eos = sft_add_eos
-        # static patching では document 境界が patch 境界を跨ぐと、local encoder が
-        # 1 patch 内で 2 文書の byte を混ぜ pooling で圧縮するため document isolation
-        # が local 階層で壊れる。>1 のとき、新 document を開始する前に現在の pack を
-        # PAD で patch_align の倍数まで埋め、各文書が必ず patch 境界から始まるようにする。
-        if int(patch_align) < 1:
-            raise ValueError(f"patch_align must be >= 1, got {patch_align}")
-        self.patch_align = int(patch_align)
+        # True: 各 sample を source の流れの連続した context_length byte にする (PatchPacker 用、labels なし)
+        if contiguous and packing != "document":
+            raise ValueError("contiguous は packing=document 専用")
+        self.contiguous = bool(contiguous)
+        # 評価文書の内容ハッシュ (src/data/eval_split.py)。一致する文書は読まない
+        self.exclude_doc_hashes = exclude_doc_hashes or frozenset()
         # True なら各 source の準備 (shard 取得 + shuffle buffer 充填) の開始/完了を print
         self.verbose = False
         # 複数 source の open と初回充填 (shuffle buffer) を並列化する
@@ -361,10 +399,20 @@ class ByteStreamDataset(IterableDataset):
             if self.verbose:
                 print(f"[data] source {s.get('id') or s.get('path')}: opened ({time.perf_counter() - t0:.1f}s)",
                       flush=True)
-            col = s.get("text_column", self.text_column)
-            if col != "text":
-                ds = ds.rename_column(col, "text")
-            keep = ["text"]
+            conv_col = s.get("conversation_column")
+            if conv_col:
+                # 会話リスト ([{role, content}, ...]) の列を持つ source (例: llm-jp/magpie-sft-v1.0) は
+                # 発話本文を空行でつないだ 1 文書にする (事前学習用。役割タグは付けない)
+                ds = ds.map(
+                    lambda row: {"text": "\n\n".join(
+                        str(m.get("content") or m.get("value") or "") for m in (row[conv_col] or [])
+                    )},
+                    remove_columns=[conv_col],
+                )
+                col = "text"
+            else:
+                col = s.get("text_column", self.text_column)
+            keep = [col]
             # min_score 指定の source は数値スコア列を残し next_doc_bytes で足切りする
             # (例: fineweb-2-edu-japanese は edu score でノイズ web を落として初めて
             #  「教育フィルタ版」として機能する。無指定なら従来どおり text のみ)。
@@ -372,7 +420,11 @@ class ByteStreamDataset(IterableDataset):
                 sc_col = s.get("score_column", "score")
                 if sc_col != "text":
                     keep.append(sc_col)
+            # 先に列を絞ってから改名する (例: oasst2-135k-ja は原文 "text" と訳文 "text_ja" の
+            # 両方を持ち、text_ja → text の改名が既存の text 列と衝突する)
             ds = ds.select_columns(keep)
+            if col != "text":
+                ds = ds.rename_column(col, "text")
             skip_samples = int(s.get("skip_samples", self.skip_samples))
             if skip_samples:
                 ds = ds.skip(skip_samples)
@@ -461,6 +513,10 @@ class ByteStreamDataset(IterableDataset):
             document_stream_states = [None for _ in range(source_count)]
         for stream, stream_state in zip(streams, document_stream_states):
             if stream_state is not None and hasattr(stream, "load_state_dict"):
+                # HF IterableDataset は保存時の epoch と一致するときだけ状態を適用する。
+                # 読み切った source は set_epoch で epoch を進めて読み直すので、保存時の epoch に揃える
+                if hasattr(stream, "set_epoch") and isinstance(stream_state, dict) and "epoch" in stream_state:
+                    stream.set_epoch(int(stream_state["epoch"]))
                 stream.load_state_dict(stream_state)
 
         document_pack_states = list(
@@ -483,7 +539,7 @@ class ByteStreamDataset(IterableDataset):
         active = [True for _ in specs]
         rng = random.Random(self.seed + self._state.samples_emitted)
         off = self.byte_offset
-        block = self.context_length + 1
+        block = self.context_length + (0 if self.contiguous else 1)
         source_names = [
             s.get("id") or s.get("name") or s.get("path") or f"source_{i}"
             for i, s in enumerate(specs)
@@ -526,6 +582,7 @@ class ByteStreamDataset(IterableDataset):
                 "emitted_source_bytes": emitted_source_bytes,
                 "emitted_source_docs": emitted_source_docs,
                 "source_epochs": source_epochs,
+                "eval_excluded_docs": dict(self._state.extra.get("eval_excluded_docs", {})),
             }
             self._state.extra["source_stats"] = stats
             self._state.extra["emitted_source_bytes"] = emitted_source_bytes
@@ -612,7 +669,7 @@ class ByteStreamDataset(IterableDataset):
                     max_epochs = specs[source_idx].get("max_epochs")
                     if max_epochs is not None and source_epochs[source_idx] >= int(max_epochs):
                         return None
-                    source_iters[source_idx] = iter(streams[source_idx])
+                    source_iters[source_idx] = _restart_stream_next_epoch(streams[source_idx])
                     continue
                 min_score = specs[source_idx].get("min_score")
                 if min_score is not None:
@@ -621,6 +678,11 @@ class ByteStreamDataset(IterableDataset):
                         continue
                 text = row.get("text")
                 if not text:
+                    continue
+                if self.exclude_doc_hashes and doc_hash(text) in self.exclude_doc_hashes:
+                    excluded = self._state.extra.setdefault("eval_excluded_docs", {})
+                    key = specs[source_idx].get("id") or str(source_idx)
+                    excluded[key] = excluded.get(key, 0) + 1
                     continue
                 if text_filter is not None:
                     decision = evaluate_text_filter(text, text_filter)
@@ -648,6 +710,16 @@ class ByteStreamDataset(IterableDataset):
                     raise RuntimeError("internal error: attempted to emit a short non-final pack")
                 seq.extend([self.pad_token_id] * (block - len(seq)))
                 raw_flags.extend([False] * (block - len(raw_flags)))
+            if self.contiguous:
+                pack = pack[block:]
+                pack_is_raw_byte = pack_is_raw_byte[block:]
+                boundary_label_positions = []  # labels は patch_packer が作る
+                return {
+                    "input_ids": torch.tensor(seq, dtype=torch.long),
+                    "source_id": torch.tensor(source_idx, dtype=torch.long),
+                    "fill_ratio": torch.tensor(fill_tokens / max(self.context_length, 1), dtype=torch.float32),
+                    "_source_bytes": sum(raw_flags),
+                }
             ids = torch.tensor(seq[:-1], dtype=torch.long)
             labels = torch.tensor(seq[1:], dtype=torch.long)
             for pos in boundary_label_positions:
@@ -679,12 +751,6 @@ class ByteStreamDataset(IterableDataset):
             tokens = [b + off for b in raw]
             doc_seq = tokens + [self.eos_token_id]
             if pack:
-                # document 境界を patch 境界へ align する (static patch の isolation)。
-                # EOS の後を PAD で patch_align の倍数まで埋め、次文書を境界から始める。
-                if self.patch_align > 1 and (len(pack) % self.patch_align) != 0:
-                    pad_n = (-len(pack)) % self.patch_align
-                    pack.extend([self.pad_token_id] * pad_n)
-                    pack_is_raw_byte.extend([False] * pad_n)
                 boundary_label_positions.append(len(pack) - 1)
             pack.extend(doc_seq)
             pack_is_raw_byte.extend([True] * len(tokens) + [False])
@@ -771,7 +837,9 @@ class _ResumableLoader(DataLoader):
         return dict(stats) if isinstance(stats, dict) else None
 
 
-def build_byte_dataloader(cfg: dict, split: str = "train") -> _ResumableLoader:
+def build_byte_dataloader(
+    cfg: dict, split: str = "train", exclude_doc_hashes: frozenset[bytes] | None = None,
+) -> _ResumableLoader:
     ds = ByteStreamDataset(
         source=cfg.get("source"),
         sources=cfg.get("sources"),
@@ -789,7 +857,8 @@ def build_byte_dataloader(cfg: dict, split: str = "train") -> _ResumableLoader:
         skip_samples=cfg.get("skip_samples", 0),
         sft_loss_on=cfg.get("sft_loss_on", "completion"),
         sft_add_eos=cfg.get("sft_add_eos", True),
-        patch_align=cfg.get("patch_align", 1),
+        contiguous=cfg.get("contiguous", False),
+        exclude_doc_hashes=exclude_doc_hashes,
     )
     ds.verbose = split == "train"
     num_workers = cfg.get("num_workers", 4)

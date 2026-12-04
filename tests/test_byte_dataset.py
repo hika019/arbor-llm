@@ -214,61 +214,33 @@ def test_document_packing_masks_cross_document_label(monkeypatch):
     assert sample["fill_ratio"].item() == 1.0
 
 
-def test_document_packing_aligns_new_document_to_patch_boundary(monkeypatch):
-    """patch_align>1 のとき、新 document は必ず patch 境界から始まる (P0 isolation)."""
+def test_contiguous_document_packing_keeps_every_byte(monkeypatch):
+    """contiguous: sample は source の流れを byte を落とさず連続に切ったもの (labels は出さない)."""
     ds = ByteStreamDataset(
-        sources=[{"path": "a", "weight_bytes": 1.0}],
-        context_length=8,
+        sources=[{"path": "a", "weight_bytes": 1.0, "max_epochs": 1}],
+        context_length=4,
         byte_offset=0,
         packing="document",
         eos_token_id=2,
         pad_token_id=3,
-        patch_align=4,
+        contiguous=True,
     )
     monkeypatch.setattr(
         ds,
         "_build_hf_source_streams",
-        lambda: ([[{"text": "abc"}, {"text": "de"}]], [{"path": "a", "weight_bytes": 1.0}]),
+        lambda: ([[{"text": "abc"}, {"text": "defgh"}]], [{"path": "a", "weight_bytes": 1.0, "max_epochs": 1}]),
     )
+    ds.parallel_source_init = False
 
-    sample = next(ds._iter_hf_document_packed())
-    ids = sample["input_ids"].tolist()
-    # docA(abc)+EOS = 4 byte でちょうど patch 境界。次の PAD 無しで docB が index 4 から。
-    assert ids[:4] == [ord("a"), ord("b"), ord("c"), 2]
-    # docA+EOS が既に境界に揃うので PAD は挿入されず docB が index 4 (patch 境界) から
-    assert ids[4] == ord("d")
-    assert ids[5] == ord("e")
+    samples = list(ds._iter_hf_document_packed())
+    assert all("labels" not in smp for smp in samples)
+    flat = [t for smp in samples for t in smp["input_ids"].tolist()]
+    assert flat == [ord(c) for c in "abc"] + [2] + [ord(c) for c in "defgh"] + [2, 3, 3]
 
 
-def test_document_packing_pads_short_document_to_patch_boundary(monkeypatch):
-    """EOS が patch 境界に揃わないとき PAD で境界まで埋め、次文書を境界から開始する."""
-    ds = ByteStreamDataset(
-        sources=[{"path": "a", "weight_bytes": 1.0}],
-        context_length=12,
-        byte_offset=0,
-        packing="document",
-        eos_token_id=2,
-        pad_token_id=3,
-        patch_align=4,
-    )
-    monkeypatch.setattr(
-        ds,
-        "_build_hf_source_streams",
-        lambda: ([[{"text": "ab"}, {"text": "cd"}]], [{"path": "a", "weight_bytes": 1.0}]),
-    )
-
-    sample = next(ds._iter_hf_document_packed())
-    ids = sample["input_ids"].tolist()
-    labels = sample["labels"].tolist()
-    # docA "ab"+EOS = 3 byte → patch_align=4 まで PAD 1 個埋め、docB は index 4 から。
-    # pack: [a,b,EOS,PAD, c,d,EOS, ...]; context_length+1=13 を 12 で切り出す。
-    assert ids[:4] == [ord("a"), ord("b"), 2, 3]
-    assert ids[4] == ord("c")           # docB が patch 境界 (index 4) から開始
-    assert ids[5] == ord("d")
-    # 各 patch(4byte) は 1 文書のみ: patch0=docA+PAD, patch1=docB。境界跨ぎ無し。
-    # PAD 位置と、PAD→docB を予測する transition の label は学習対象外 (-100)。
-    assert labels[2] == -100            # EOS→PAD
-    assert labels[3] == -100            # PAD→docB 先頭 (boundary mask)
+def test_contiguous_requires_document_packing():
+    with pytest.raises(ValueError, match="contiguous"):
+        ByteStreamDataset(source="x", context_length=4, packing="concat", contiguous=True)
 
 
 def test_ja_web_text_filter_accepts_paragraph_text():
@@ -402,3 +374,118 @@ def test_document_packing_carries_over_instead_of_padding_when_more_docs_exist(m
     assert second["input_ids"].tolist() == [ord("g"), ord("h"), 2, ord("i"), ord("j"), 2]
     assert second["labels"].tolist() == [ord("h"), 2, -100, ord("j"), 2, -100]
     assert second["fill_ratio"].item() == 1.0
+
+
+class _HFLikeEpochStream:
+    """HF IterableDataset の epoch 付き状態復元を模す.
+
+    load_state_dict の状態は「epoch が保存時と同じ間は iter() のたびに再適用」される。
+    """
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+        self.epoch = 0
+        self.idx = 0
+        self._starting = None
+        self.state_applied = 0
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+
+    def __iter__(self):
+        self.idx = 0
+        if self._starting is not None and self.epoch == self._starting["epoch"]:
+            self.idx = self._starting["idx"]
+            self.state_applied += 1
+        order = self.rows if self.epoch % 2 == 0 else self.rows[::-1]  # epoch で shuffle が変わる
+        while self.idx < len(order):
+            row = order[self.idx]
+            self.idx += 1
+            yield row
+
+    def state_dict(self):
+        return {"epoch": self.epoch, "idx": self.idx}
+
+    def load_state_dict(self, state):
+        self._starting = dict(state)
+
+
+def test_exhausted_source_restarts_next_epoch_from_beginning_after_resume(monkeypatch):
+    """resume 後に小さい source を読み切ったら、次の周は頭から (状態を再適用しない)."""
+    specs = [{"path": "small", "weight_bytes": 1.0}]
+    rows = [{"text": t} for t in ("aaa", "bbb", "ccc", "ddd")]
+
+    def make(ds):
+        stream = _HFLikeEpochStream(rows)
+        monkeypatch.setattr(ds, "_build_hf_source_streams", lambda: ([stream], specs))
+        return stream
+
+    ds = ByteStreamDataset(sources=specs, context_length=3, byte_offset=0, packing="document", seed=0)
+    make(ds)
+    it = ds._iter_hf_document_packed()
+    next(it)
+    next(it)  # "aaa", "bbb" まで消費
+    state = ds.state_dict()
+
+    restored = ByteStreamDataset(sources=specs, context_length=3, byte_offset=0, packing="document", seed=0)
+    stream = make(restored)
+    restored.load_state_dict(state)
+    it2 = restored._iter_hf_document_packed()
+    got = [bytes(next(it2)["input_ids"].tolist()).decode() for _ in range(6)]
+    # 残り (ccc, ddd) の後、次の周は epoch 1 (逆順) を頭から 4 件すべて読む
+    assert got == ["ccc", "ddd", "ddd", "ccc", "bbb", "aaa"]
+    assert stream.state_applied == 1  # 復元は resume 時の 1 回だけ
+
+
+def test_parquet_stream_reads_all_rows_in_order_and_resumes(tmp_path):
+    """parquet source (iter_batches 読み) が複数 row group を順に全行返し、state_dict から続きを読めること."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from src.data.byte_dataset import _load_hf_streaming
+
+    path = tmp_path / "part-00000.parquet"
+    texts = [f"doc{i:03d}" for i in range(50)]
+    pq.write_table(pa.table({"text": texts, "extra": list(range(50))}), path, row_group_size=12)
+    spec = {"data_files": str(path), "parquet_batch_rows": 5}
+
+    stream = _load_hf_streaming("parquet", None, "train", spec)
+    assert [row["text"] for row in stream] == texts
+
+    it = iter(stream)
+    head = [next(it)["text"] for _ in range(17)]
+    state = stream.state_dict()
+    resumed = _load_hf_streaming("parquet", None, "train", spec)
+    resumed.load_state_dict(state)
+    assert head + [row["text"] for row in resumed] == texts
+    assert set(next(iter(resumed)).keys()) == {"text"}
+
+
+def test_parquet_stream_is_picklable(tmp_path):
+    import pickle
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from src.data.byte_dataset import _load_hf_streaming
+
+    pq.write_table(pa.table({"text": ["abc", "def", "ghi"], "other": [1, 2, 3]}), tmp_path / "part-0.parquet")
+    ds = _load_hf_streaming("parquet", None, "train", {"data_files": str(tmp_path / "part-*.parquet")})
+    restored = pickle.loads(pickle.dumps(ds))
+    assert [row["text"] for row in restored] == ["abc", "def", "ghi"]
+
+
+def test_document_packing_skips_eval_documents(monkeypatch):
+    from src.data.eval_split import doc_hash
+
+    spec = {"id": "web", "path": "a", "weight_bytes": 1.0, "max_epochs": 1}
+    ds = ByteStreamDataset(
+        sources=[spec], context_length=4, byte_offset=0, packing="document",
+        eos_token_id=2, pad_token_id=3, contiguous=True, exclude_doc_hashes=frozenset({doc_hash("evalx")}),
+    )
+    monkeypatch.setattr(ds, "_build_hf_source_streams",
+                        lambda: ([[{"text": "abc"}, {"text": "evalx"}, {"text": "de"}]], [spec]))
+    ds.parallel_source_init = False
+    flat = [t for smp in ds._iter_hf_document_packed() for t in smp["input_ids"].tolist()]
+    assert flat == [ord(c) for c in "abc"] + [2] + [ord(c) for c in "de"] + [2, 3]
+    assert ds.state_dict()["extra"]["eval_excluded_docs"] == {"web": 1}

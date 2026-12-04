@@ -28,7 +28,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # torch import / CUDA 初期化より前に効かせる必要がある env (env.sh と二重で保険).
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -211,7 +211,15 @@ def _run_tuning_preflight_preserving_state(
         input_ids = torch.randint(
             4, vocab, (micro_batch, context), device=device, dtype=torch.long
         )
-        output = model(input_ids)
+        seq_patches = getattr(getattr(model, "cfg", None), "seq_patches", None)
+        if seq_patches:
+            step = max(1, context // int(seq_patches))
+            patch_starts = torch.zeros_like(input_ids, dtype=torch.bool)
+            patch_starts[:, ::step] = True
+            patch_starts[:, int(seq_patches) * step:] = False
+            output = model(input_ids, patch_starts)
+        else:
+            output = model(input_ids)
         loss = output.logits.float().mean()
         loss.backward()
         # Explicitly release the large dummy activation graph before reporting
@@ -271,9 +279,12 @@ def prepare_cudagraph_gradient_buffers(
     allocated_bytes = 0
     fused = 0
     if fused_grad_accum:
-        from src.model.fp8_wgrad_lt import _load_extension
+        from src.model.bitlinear import _ternary_wgrad_backend
 
-        _load_extension()  # build 失敗はここで例外 (暗黙フォールバックしない)
+        if _ternary_wgrad_backend != "int8_block":
+            from src.model.fp8_wgrad_lt import _load_extension
+
+            _load_extension()  # build 失敗はここで例外 (暗黙フォールバックしない)
         groups = [m for m in model.modules() if isinstance(m, BitLinearGroup)]
         grouped: set[int] = set()
         for group in groups:
@@ -378,6 +389,26 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def scale_and_clip_grads_(params, scale: torch.Tensor, max_norm: float | None) -> None:
+    """勾配を scale 倍してから max_norm で clip する (乗算は 1 回)."""
+    grads = [p.grad for p in params if p.grad is not None]
+    if not grads:
+        return
+    coef = scale
+    if max_norm:
+        norm = torch.nn.utils.get_total_norm(grads) * scale
+        coef = scale * (max_norm / (norm + 1e-6)).clamp(max=1.0)
+    torch._foreach_mul_(grads, coef.to(grads[0].device))
+
+
+def training_length(optim_cfg: dict) -> tuple[int | None, int | None]:
+    """(total_bytes, total_steps)。どちらか一方だけを指定する (total_bytes は実際に消費した byte 数)."""
+    total_bytes, total_steps = optim_cfg.get("total_bytes"), optim_cfg.get("total_steps")
+    if (total_bytes is None) == (total_steps is None):
+        raise ValueError("optim.total_bytes と optim.total_steps はどちらか一方だけ指定する")
+    return (int(total_bytes), None) if total_bytes is not None else (None, int(total_steps))
+
+
 def load_config(path: Path) -> dict:
     with path.open() as f:
         return yaml.safe_load(f)
@@ -393,7 +424,7 @@ def resolve_entropy_lm_reference(cfg: dict, arbor_config_path: Path) -> dict:
     model_cfg = resolved.get("model", {})
     if model_cfg.get("arch", "arbor") != "arbor":
         return resolved
-    if model_cfg.get("patching_mode", "static") != "entropy":
+    if model_cfg.get("patching_mode", "static") not in ("entropy", "entropy_char"):
         return resolved
 
     reference = resolved.get("entropy_lm_config")
@@ -533,6 +564,7 @@ def evaluate_validation(
     use_autocast: bool,
     max_batches: int,
     batch_cache: dict[str, list[dict[str, torch.Tensor]]] | None = None,
+    packer_factory: Callable[[], Any] | None = None,
 ) -> dict[str, float]:
     """Return domain bits-per-byte plus ``mean_bpb`` for configured loaders.
 
@@ -541,6 +573,9 @@ def evaluate_validation(
     ストリームを開き直して skip_samples 分を読み飛ばすため、キャッシュ無しだと
     validation の度に数十秒〜数分のダウンロードが走り、かつ評価データが
     呼び出し毎にぶれる。
+
+    ``packer_factory`` (Arbor) を渡すと、読んだ chunk を学習と同じく patch 数固定の系列に
+    詰めて評価する。読んだ byte は全部評価するので、区切り方が違う run でも同じ byte の bpb になる。
     """
     was_training = model.training
     model.eval()
@@ -566,6 +601,18 @@ def evaluate_validation(
                         break
                 if hasattr(loader, "shutdown_workers"):
                     loader.shutdown_workers()
+                if packer_factory is not None:
+                    packer = packer_factory()
+                    packer.set_source(iter(batches))
+                    rows = int(batches[0]["input_ids"].size(0)) if batches else 1
+                    packed = []
+                    try:
+                        while True:
+                            packed.append(packer.next_batch(rows))
+                    except StopIteration:
+                        pass
+                    packer.flush()
+                    batches = packed + list(packer.drain(rows))
                 if batch_cache is not None:
                     batch_cache[domain] = batches
             loss_sum = 0.0
@@ -573,12 +620,15 @@ def evaluate_validation(
             for batch in batches:
                 inputs = batch["input_ids"].to(device, non_blocking=True)
                 labels = batch["labels"].to(device, non_blocking=True)
+                model_args = (inputs,)
+                if "patch_starts" in batch:
+                    model_args += (batch["patch_starts"].to(device, non_blocking=True),)
                 valid = labels != -100
                 n_valid = int(valid.sum().item())
                 if n_valid == 0:
                     continue
                 with amp_context:
-                    out = model(inputs)
+                    out = model(*model_args)
                     loss = torch.nn.functional.cross_entropy(
                         out.logits.flatten(0, 1),
                         labels.flatten(),
@@ -605,11 +655,15 @@ def evaluate_validation(
 class CudaBatchPrefetcher:
     """Move the next CPU batch to CUDA on a side stream while the current step runs."""
 
-    def __init__(self, source_iter, device: torch.device, initial_batch: dict | None = None):
+    def __init__(
+        self, source_iter, device: torch.device, initial_batch: dict | None = None,
+        cpu_keys: tuple[str, ...] = (),
+    ):
         if device.type != "cuda":
             raise ValueError("CudaBatchPrefetcher requires a CUDA device")
         self.source_iter = source_iter
         self.device = device
+        self.cpu_keys = frozenset(cpu_keys)  # host で読む値 (GPU に送ると読むたびに同期する)
         self.stream = torch.cuda.Stream(device=device)
         self.next_batch: dict[str, torch.Tensor] | None = None
         if initial_batch is None:
@@ -630,7 +684,7 @@ class CudaBatchPrefetcher:
         torch.cuda.current_stream(self.device).wait_stream(self.stream)
         batch = self.next_batch
         for value in batch.values():
-            if torch.is_tensor(value):
+            if torch.is_tensor(value) and value.is_cuda:
                 value.record_stream(torch.cuda.current_stream(self.device))
         self._preload()
         return batch
@@ -646,7 +700,8 @@ class CudaBatchPrefetcher:
     def _stage(self, batch: dict) -> None:
         with torch.cuda.stream(self.stream):
             self.next_batch = {
-                key: value.to(self.device, non_blocking=True) if torch.is_tensor(value) else value
+                key: value.to(self.device, non_blocking=True)
+                if torch.is_tensor(value) and key not in self.cpu_keys else value
                 for key, value in batch.items()
             }
 
@@ -861,15 +916,12 @@ def resolve_bitlinear_compute_mode(speed_cfg: dict) -> str:
 
 
 def adapt_config_for_device(cfg: dict, device: torch.device) -> dict:
-    """単一 config を device の実行制約へ、意味を変えずに適合させる。
-
-    MPS では 1B/8K の activation memory を抑えるため checkpointing と
-    micro-batch=1 を使い、grad_accum を同率で増やして effective batch を保つ。
-    optimizer、state_precision、モデル形状、データ混合は変更しない。
-    """
+    """config を device の実行制約に照らして検証し、表記を正規化した copy を返す。"""
     resolved = copy.deepcopy(cfg)
     model_cfg = resolved.setdefault("model", {})
     speed_cfg = resolved.setdefault("speed", {})
+    if "autocast" in speed_cfg:
+        raise ValueError("speed.autocast は廃止。config から削除する")
     attn_impl = str(model_cfg.get("global_attn_impl", "sdpa")).lower()
     if attn_impl not in {"sdpa", "flex"}:
         raise ValueError(
@@ -1017,41 +1069,13 @@ def adapt_config_for_device(cfg: dict, device: torch.device) -> dict:
             "speed.bitlinear_ternary_tuning_iters must be >0"
         )
     ternary_wgrad_backend = str(
-        speed_cfg.get("bitlinear_ternary_wgrad_backend", "int8")
+        speed_cfg.get("bitlinear_ternary_wgrad_backend", "int8_block")
     ).lower().replace("-", "_")
-    if ternary_wgrad_backend in {"hybrid", "shape_auto"}:
-        ternary_wgrad_backend = "auto"
-        speed_cfg["bitlinear_ternary_wgrad_backend"] = "auto"
-    if ternary_wgrad_backend not in {"int8", "fp8", "auto"}:
+    if ternary_wgrad_backend not in {"int8_block", "fp8"}:
         raise ValueError(
             "unknown speed.bitlinear_ternary_wgrad_backend: "
-            f"{ternary_wgrad_backend!r} (choices: int8 | fp8 | auto)"
+            f"{ternary_wgrad_backend!r} (choices: int8_block | fp8)"
         )
-    if device.type != "mps":
-        return resolved
-
-    if not model_cfg.get("gradient_checkpointing", False):
-        model_cfg["gradient_checkpointing"] = True
-        print("[train] MPS: gradient_checkpointing=ON (model shape/precision unchanged)")
-
-    micro_batch = int(speed_cfg.get("micro_batch_size", 1))
-    schedule = GradAccumSchedule.from_speed_cfg(speed_cfg)
-    if micro_batch > 1:
-        speed_cfg["micro_batch_size"] = 1
-        scaled = schedule.scaled(micro_batch)
-        speed_cfg["grad_accum_steps"] = (
-            scaled.final_accum if scaled.is_constant else [list(pt) for pt in scaled.points]
-        )
-        print(
-            "[train] MPS: micro_batch_size=1 grad_accum_steps={} "
-            "(effective batch preserved: {} sequences)".format(
-                speed_cfg["grad_accum_steps"], micro_batch * schedule.final_accum
-            )
-        )
-
-    validation_cfg = resolved.get("validation")
-    if isinstance(validation_cfg, dict):
-        validation_cfg["micro_batch_size"] = 1
     return resolved
 
 
@@ -1076,14 +1100,26 @@ def resolve_precision(name: str) -> tuple[torch.dtype, bool]:
     raise ValueError(f"unknown speed.precision: {name} (choices: bf16 | fp16 | fp32)")
 
 
-def resolve_autocast(speed: dict, default: bool) -> bool:
-    """autocast の明示 override を検証する。文字列等を bool 化しない。"""
-    if "autocast" not in speed:
-        return default
-    value = speed["autocast"]
-    if not isinstance(value, bool):
-        raise TypeError(f"speed.autocast must be bool, got {type(value).__name__}")
-    return value
+def resolve_param_dtype(name: str | None, compute_dtype: torch.dtype) -> torch.dtype:
+    """speed.param_dtype (parameter の保持 dtype)。未指定は計算 dtype と同じ (純 bf16 学習).
+
+    fp32 を指定すると parameter と optimizer の更新は fp32、forward/backward は autocast で
+    計算 dtype (bf16) になる (BLT の ByteLM と同じ mixed precision)。計算より低い精度での保持は不可。
+    """
+    if name is None:
+        return compute_dtype
+    table = {"fp32": torch.float32, "float32": torch.float32,
+             "bf16": torch.bfloat16, "bfloat16": torch.bfloat16,
+             "fp16": torch.float16, "float16": torch.float16}
+    key = str(name).lower()
+    if key not in table:
+        raise ValueError(f"unknown speed.param_dtype: {name} (choices: fp32 | bf16 | fp16)")
+    param_dtype = table[key]
+    if param_dtype != compute_dtype and param_dtype != torch.float32:
+        raise ValueError(
+            f"speed.param_dtype={name} は speed.precision と同じか fp32 のみ (計算より低精度では保持しない)"
+        )
+    return param_dtype
 
 
 def byte_kind_loss_stats(
@@ -1167,7 +1203,8 @@ def apply_compile_settings(
         f"[train] torch_compile=ON mode={mode} "
         f"compile_threads={os.environ.get('TORCHINDUCTOR_COMPILE_THREADS')}"
     )
-    return torch.compile(model, mode=mode)
+    # byte_buckets で入力長が数通りあるので、長さごとに静的なグラフにする
+    return torch.compile(model, mode=mode, dynamic=False)
 
 
 def build_validation_model(
@@ -1263,7 +1300,7 @@ def configure_training_bitnet(base_model, device, cfg):
         ),
     )
     ternary_wgrad_backend = set_bitlinear_ternary_wgrad_backend(
-        str(speed_cfg.get("bitlinear_ternary_wgrad_backend", "int8"))
+        str(speed_cfg.get("bitlinear_ternary_wgrad_backend", "int8_block"))
     )
     fp8_info = set_bitlinear_fp8_mode(base_model, fp8_mode)
     bitnet_cache_info = configure_bitlinear_training_cache(
@@ -1420,20 +1457,15 @@ def main() -> int:
         from src.model.arbor import build_arbor as build_model
     else:
         raise ValueError(f"unknown model.arch: {arch}")
-    compute_dtype, precision_autocast = resolve_precision(
+    compute_dtype, use_autocast = resolve_precision(
         cfg.get("speed", {}).get("precision", "bf16")
     )
-    # autocast は結果に影響する compute 設定だが、MPS では autocast を挟むと
-    # 実測で遅くなるため、既定は CUDA のみ ON。明示 speed.autocast で上書き可能。
-    default_autocast = precision_autocast and device.type == "cuda"
-    use_autocast = resolve_autocast(cfg.get("speed", {}), default_autocast)
-    if use_autocast and compute_dtype == torch.float32:
-        raise ValueError("speed.autocast=true と speed.precision=fp32 は併用できません")
-    print(f"[train] arch={arch} precision={compute_dtype} autocast={use_autocast}")
+    param_dtype = resolve_param_dtype(cfg.get("speed", {}).get("param_dtype"), compute_dtype)
+    print(f"[train] arch={arch} precision={compute_dtype} param_dtype={param_dtype} autocast={use_autocast}")
     print("[train] building model...")
     timing_mark("before_model_build", device)
     t0 = time.perf_counter()
-    model = build_model(cfg["model"]).to(device=device, dtype=compute_dtype)
+    model = build_model(cfg["model"]).to(device=device, dtype=param_dtype)
     print(f"[train] model built and moved to {device} in {time.perf_counter() - t0:.1f}s")
     timing_mark("model_build_to_device", device)
     # checkpoint 保存とサンプル生成は compile 前のモデルで行う
@@ -1506,19 +1538,23 @@ def main() -> int:
     else:
         data_cfg.setdefault("micro_batch_size", 4)
     data_cfg.setdefault("seed", cfg.get("seed", 42))
-    # static patching では document 境界を patch 境界へ align しないと、straddle patch
-    # 内で 2 文書が混ざり local 階層の document isolation が壊れる。model.patch_size を
-    # dataloader へ渡し、document packing 側で新文書を patch 境界から始めさせる。
-    # 動的 patching (utf8/space/entropy) は境界がデータ依存なので align しない。
-    model_cfg = cfg.get("model", {})
-    if str(model_cfg.get("patching_mode", "static")) == "static":
-        data_cfg.setdefault("patch_align", int(model_cfg.get("patch_size", 1)))
+    use_packer = arch == "arbor"
+    if use_packer:
+        if data_cfg.get("packing", "concat") != "document":
+            raise SystemExit("[train] ERROR: Arbor の学習は data.packing: document が必要 (patch 数固定の packing)")
+        data_cfg["contiguous"] = True
     # pinned host memory は CUDA の H2D 転送専用の最適化。非 CUDA では効果が無く
     # DataLoader が警告を出すだけなので、結果を変えない範囲で OFF にする。
     if device.type != "cuda" and data_cfg.get("pin_memory", False):
         print(f"[train] pin_memory=OFF (device={device.type}: CUDA 以外は無効)")
         data_cfg["pin_memory"] = False
-    train_loader = build_byte_dataloader(data_cfg, split="train")
+    eval_hashes = None
+    if cfg.get("validation", {}).get("enabled", False) and not benchmark_mode:
+        from src.data.eval_split import eval_doc_hashes
+
+        eval_hashes = eval_doc_hashes(cfg["validation"], data_cfg)
+        print(f"[train] 評価文書 {len(eval_hashes)} 件を学習から除外 (data/eval_split/)")
+    train_loader = build_byte_dataloader(data_cfg, split="train", exclude_doc_hashes=eval_hashes)
     timing_mark("dataloader_object_created", device)
 
     validation_cfg = cfg.get("validation", {})
@@ -1550,8 +1586,8 @@ def main() -> int:
             val_data_cfg.setdefault("pin_memory", data_cfg.get("pin_memory", True))
             val_data_cfg.setdefault("micro_batch_size", val_micro_batch)
             val_data_cfg.setdefault("seed", cfg.get("seed", 42) + 10_000)
-            if "patch_align" in data_cfg:
-                val_data_cfg.setdefault("patch_align", data_cfg["patch_align"])
+            if use_packer:
+                val_data_cfg["contiguous"] = True
             validation_loaders[domain_name] = build_byte_dataloader(val_data_cfg, split="validation")
         # 初回 validation で読んだ batch を保持して再利用する (domain 毎 ~17MB)。
         # 2 回目以降はネットワークアクセス無し・毎回同一データで bpb を比較できる。
@@ -1568,12 +1604,13 @@ def main() -> int:
     timing_mark("optimizer_created", device)
     # batch size warmup: accum が定常値未満の区間は lr を √(accum/final) 倍する
     accum_schedule = GradAccumSchedule.from_speed_cfg(cfg["speed"])
-    # lr schedule の進行は消費 bytes 割合 (accum が変わっても固定 accum と同じ bytes で同じ lr)
+    total_bytes, total_steps = training_length(cfg["optim"])
+    consumed = {"bytes": 0}
     scheduler = build_scheduler(
         optimizer,
         cfg["optim"],
         lr_scale=accum_schedule.lr_scale_at,
-        progress=accum_schedule.bytes_fraction_fn(int(cfg["optim"]["total_steps"])),
+        progress=(lambda step: min(1.0, consumed["bytes"] / total_bytes)) if total_bytes else None,
     )
     timing_mark("scheduler_created", device)
 
@@ -1611,7 +1648,7 @@ def main() -> int:
                     k for k in set(saved_model_cfg) | set(cfg["model"])
                     if saved_model_cfg.get(k) != cfg["model"].get(k)
                 )
-                compatible_diff_keys = {"max_patches"}
+                compatible_diff_keys: set[str] = set()
                 blocking_diff_keys = [k for k in diff_keys if k not in compatible_diff_keys]
                 msg = (
                     f"checkpoint の model 設定と現在の config が不一致: {diff_keys}. "
@@ -1671,17 +1708,26 @@ def main() -> int:
                 print(f"[train] bitnet_weight_cache refreshed after resume layers={refreshed}")
         global_step = meta.global_step
         best_loss = meta.best_loss
+        if total_bytes:
+            if "consumed_bytes" not in meta.extra:
+                raise SystemExit("[train] ERROR: checkpoint に consumed_bytes が無く optim.total_bytes の進行を復元できない")
+            consumed["bytes"] = int(meta.extra["consumed_bytes"])
         pending_prefetch_batch = None
         pending_cpu_batches = None
+        pending_packer_state = None
+        pending_packed_batches = None
         if dl_state is not None:
             if isinstance(dl_state, dict):
                 pending_prefetch_batch = dl_state.pop("_cuda_prefetch_next_batch", None)
                 pending_cpu_batches = dl_state.pop("_cpu_prefetch_pending", None)
-                if pending_prefetch_batch is not None or pending_cpu_batches:
+                pending_packer_state = dl_state.pop("_patch_packer", None)
+                pending_packed_batches = dl_state.pop("_packed_pending", None)
+                if pending_prefetch_batch is not None or pending_cpu_batches or pending_packed_batches:
                     print(
-                        "[train] resume in-flight batches: cuda_staged={} cpu_pending={}".format(
+                        "[train] resume in-flight batches: cuda_staged={} cpu_pending={} packed_pending={}".format(
                             int(pending_prefetch_batch is not None),
                             len(pending_cpu_batches or []),
+                            len(pending_packed_batches or []),
                         )
                     )
             if not should_restore_dataloader_state(saved_data_cfg, data_cfg):
@@ -1692,12 +1738,37 @@ def main() -> int:
                 )
                 pending_prefetch_batch = None
                 pending_cpu_batches = None
+                pending_packer_state = None
+                pending_packed_batches = None
             else:
                 train_loader.load_state_dict(dl_state)
         print(f"[train] resumed from step={global_step}, best_loss={best_loss:.4f}")
     else:
         pending_prefetch_batch = None
         pending_cpu_batches = None
+        pending_packer_state = None
+        pending_packed_batches = None
+
+    packer = None
+    if use_packer:
+        from src.data.patch_packer import PatchPacker, PrefetchedPacker
+
+        def make_packer(compile_entropy: bool = False) -> PatchPacker:
+            return PatchPacker(
+                base_model.cfg, base_model.entropy_model, chunk_len=int(data_cfg["context_length"]), device=device,
+                compute_dtype=compute_dtype, use_autocast=use_autocast, compile_entropy=compile_entropy,
+                byte_buckets=cfg["speed"].get("byte_buckets"),
+            )
+
+        packer = make_packer(compile_entropy=bool(cfg["speed"].get("torch_compile", False)) and device.type == "cuda")
+        if pending_packer_state is not None:
+            packer.load_state_dict(pending_packer_state)
+            print(f"[train] resume patch packer: lanes={len(packer.lanes)}")
+        print(
+            f"[train] patch_packer=ON seq_patches={base_model.cfg.seq_patches} "
+            f"max_bytes={base_model.cfg.max_bytes} chunk={data_cfg['context_length']} "
+            f"bytelm_stream={packer.entropy_fn is not None}"
+        )
 
     # ---- 学習ループ ----
     stop = StopFlag()
@@ -1720,7 +1791,6 @@ def main() -> int:
         cpu_prefetch_depth = 0
     log_every = cfg["logging"].get("log_every_steps", 20)
     byte_kind_metrics = bool(cfg["logging"].get("byte_kind_metrics", False))
-    total_steps = cfg["optim"]["total_steps"]
     if benchmark_mode:
         total_steps = global_step + int(args.benchmark_steps)
         print(
@@ -1729,7 +1799,15 @@ def main() -> int:
         )
     micro_batch = data_cfg.get("micro_batch_size")
     context_length = data_cfg.get("context_length")
-    if micro_batch and context_length:
+    if packer is not None:
+        print(
+            "[train] throughput_meter="
+            f"optimizer_step rolling_window={meter.window} log_every={log_every} "
+            f"micro_batch={micro_batch} grad_accum={grad_accum} "
+            f"seq_patches={packer.seq_patches} patches_per_update={int(micro_batch) * packer.seq_patches * int(grad_accum)} "
+            f"max_bytes={packer.max_bytes} (bytes/update は区切り次第)"
+        )
+    elif micro_batch and context_length:
         bytes_per_update = int(micro_batch) * int(context_length) * int(grad_accum)
         print(
             "[train] throughput_meter="
@@ -1749,17 +1827,10 @@ def main() -> int:
             f"grad_accum={grad_accum}"
         )
     steady_after_steps = int(cfg["logging"].get("steady_after_steps", meter.window))
-    profile_sections_every = int(cfg["logging"].get("profile_sections_every_steps", 0))
     print(
         "[train] note=early bytes/s includes compile/warmup; "
         "use phase=steady logs for throughput decisions"
     )
-    if profile_sections_every > 0:
-        print(
-            "[train] profile_sections=ON "
-            f"every={profile_sections_every} optimizer steps "
-            "(one no-grad patching probe; Arbor_ms is estimated from compiled forward time)"
-        )
 
     # checkpoint 保存時のサンプル生成 (任意)。学習を止めないよう失敗は警告に留める.
     sampling_cfg = cfg.get("sampling", {})
@@ -1796,7 +1867,7 @@ def main() -> int:
                 max_new_bytes=int(sampling_cfg.get("max_new_bytes", 100)),
                 temperature=float(sampling_cfg.get("temperature", 0.8)),
                 top_p=float(sampling_cfg.get("top_p", 0.95)),
-                max_context=int(context_length) if context_length else 2048,
+                max_context=int(cfg["model"].get("max_bytes") or context_length or 2048),
                 seed=int(sampling_cfg.get("seed", 42)),
                 use_cache=bool(sampling_cfg.get("use_cache", False)),
             )
@@ -1874,6 +1945,7 @@ def main() -> int:
             ),
             "validation": validation_results,
             "validation_status": validation_status,
+            "consumed_bytes": consumed["bytes"],
         }
         if packed_tune_payload is not None:
             extra["packed_ternary_tuning"] = packed_tune_payload
@@ -1931,8 +2003,10 @@ def main() -> int:
     best_improved_tensor = torch.tensor(False, device=device)
     interval_t0 = time.perf_counter()
     interval_bytes = 0
-    interval_patches_tensor: torch.Tensor | None = None
-    interval_max_patch_tensor: torch.Tensor | None = None
+    interval_patches = 0
+    interval_rows = 0
+    interval_short_rows = 0
+    interval_frame_bytes = 0
     interval_fill_ratio_tensor: torch.Tensor | None = None
     interval_fill_samples = 0
     interval_byte_kind: dict[str, torch.Tensor] = {}
@@ -1951,7 +2025,6 @@ def main() -> int:
         "backward": 0.0,
         "optimizer": 0.0,
     }
-    latest_section_profile: dict[str, float] | None = None
     stop_notice_printed = False
     interval_steps = 0
     logs_emitted = 0
@@ -1986,10 +2059,15 @@ def main() -> int:
         return values
 
     cpu_prefetcher: ThreadedBatchPrefetcher | None = None
+    packer_prefetcher = None
 
     def make_data_iter():
         nonlocal pending_prefetch_batch, pending_cpu_batches, cpu_prefetcher
+        nonlocal packer_prefetcher, pending_packed_batches
         timing_mark("make_data_iter_start", device)
+        if packer_prefetcher is not None:
+            packer_prefetcher.close()
+            packer_prefetcher = None
         if cpu_prefetcher is not None:
             cpu_prefetcher.close()
             cpu_prefetcher = None
@@ -2006,14 +2084,27 @@ def main() -> int:
             source_iter = iter(train_loader)
         pending_cpu_batches = None
         timing_mark("train_loader_iter_created", device)
+        if packer is not None:
+            packer.set_source(source_iter)
+            packer_prefetcher = PrefetchedPacker(
+                packer, int(data_cfg["micro_batch_size"]), depth=max(cpu_prefetch_depth, 1),
+                initial_batches=pending_packed_batches, device=device,
+            )
+            pending_packed_batches = None
+            source_iter = packer_prefetcher
         if not cuda_prefetch:
             return source_iter
         initial_batch = pending_prefetch_batch
         pending_prefetch_batch = None
-        data_iter = CudaBatchPrefetcher(source_iter, device, initial_batch=initial_batch)
+        data_iter = CudaBatchPrefetcher(
+            source_iter, device, initial_batch=initial_batch, cpu_keys=("n_bytes", "n_patches"),
+        )
         timing_mark("make_data_iter_done", device)
         return data_iter
 
+    loss_unit = int(data_cfg["micro_batch_size"]) * (
+        packer.max_bytes if packer is not None else int(data_cfg["context_length"])
+    )
     if cuda_prefetch:
         print("[train] cuda_prefetch=ON")
     if cpu_prefetch_depth > 0:
@@ -2071,7 +2162,12 @@ def main() -> int:
     first_step_in_process = True
     first_step_t0 = time.perf_counter()
     data_iter = make_data_iter()
-    while global_step < total_steps:
+    def training_done() -> bool:
+        if total_steps is not None:
+            return global_step >= total_steps
+        return consumed["bytes"] >= total_bytes
+
+    while not training_done():
         try:
             if (
                 nsys_wait is not None
@@ -2112,6 +2208,10 @@ def main() -> int:
             step_t0 = time.perf_counter()
             bytes_this_step = 0
             grad_accum = accum_schedule.accum_at(global_step)
+            # step 内で共通の固定分母 (枠の長さが micro-batch ごとに違っても同じ) で backward し、
+            # optimizer の前に有効 label 数で補正する (全 byte を等重みに)
+            loss_denom = 0
+            valid_labels = None
             for micro in range(grad_accum):
                 if global_step == 0:
                     timing_mark(f"step0_micro{micro}_before_next_batch", device)
@@ -2133,11 +2233,22 @@ def main() -> int:
                 else:
                     inputs = batch["input_ids"].to(device, non_blocking=True)
                     labels = batch["labels"].to(device, non_blocking=True)
+                model_args = (inputs,)
+                if "patch_starts" in batch:
+                    model_args += (batch["patch_starts"].to(device, non_blocking=True),)
                 interval_cpu_ms["h2d"] += (time.perf_counter() - t0) * 1000.0
                 if global_step == 0:
                     timing_mark(f"step0_micro{micro}_batch_on_device", device)
-                bytes_this_step += inputs.numel()
-                interval_bytes += inputs.numel()
+                if "n_bytes" in batch:
+                    batch_bytes = int(batch["n_bytes"].sum())
+                    interval_frame_bytes += inputs.numel()
+                    interval_patches += int(batch["n_patches"].sum())
+                    interval_rows += int(batch["n_patches"].numel())
+                    interval_short_rows += int((batch["n_patches"] < packer.seq_patches).sum())
+                else:
+                    batch_bytes = inputs.numel()
+                bytes_this_step += batch_bytes
+                interval_bytes += batch_bytes
                 if "fill_ratio" in batch:
                     fill_ratio = batch["fill_ratio"].detach().float()
                     interval_fill_ratio_tensor = (
@@ -2151,22 +2262,9 @@ def main() -> int:
                     if use_autocast
                     else nullcontext()
                 )
-                do_section_profile = (
-                    profile_sections_every > 0
-                    and (logs_emitted == 0 or (global_step + 1) % profile_sections_every == 0)
-                    and micro == 0
-                    and hasattr(base_model, "profile_patching_sections")
-                )
                 with amp_context:
                     if global_step == 0:
                         timing_mark(f"step0_micro{micro}_before_forward", device)
-                    if do_section_profile:
-                        try:
-                            with torch.no_grad():
-                                latest_section_profile = base_model.profile_patching_sections(inputs)
-                        except RuntimeError as exc:
-                            latest_section_profile = {"profile_error": str(exc)[:200]}
-                            print(f"[train] WARNING: section profile failed: {exc}", flush=True)
                     fwd_start = start_gpu_section("forward")
                     with nsys_range("arbor.forward"):
                         if device.type == "cuda" and uses_cudagraph_compile(cfg["speed"]):
@@ -2175,7 +2273,7 @@ def main() -> int:
                             # model invocation explicitly so a replay does not
                             # overwrite tensors still owned by the previous tree.
                             torch.compiler.cudagraph_mark_step_begin()
-                        out = model(inputs)
+                        out = model(*model_args)
                     end_gpu_section("forward", fwd_start)
                     if global_step == 0:
                         timing_mark(f"step0_micro{micro}_forward_done", device)
@@ -2189,9 +2287,7 @@ def main() -> int:
                         # flat_losses[valid].mean() は boolean インデックスで
                         # device→host 同期するため、マスク乗算 + sum で同値を取る
                         valid_f = (labels.flatten() != -100).to(flat_losses.dtype)
-                        loss = (flat_losses * valid_f).sum() / (
-                            valid_f.sum().clamp_min(1.0) * grad_accum
-                        )
+                        loss = (flat_losses * valid_f).sum() / (grad_accum * loss_unit)
                         stats = byte_kind_loss_stats(flat_losses, labels, cpu=False)
                         for key, value in stats.items():
                             if not torch.is_tensor(value):
@@ -2199,20 +2295,11 @@ def main() -> int:
                             interval_byte_kind[key] = interval_byte_kind.get(key, value.new_zeros(())) + value
                     else:
                         loss = torch.nn.functional.cross_entropy(
-                            out.logits.flatten(0, 1), labels.flatten(), ignore_index=-100
-                        ) / grad_accum
-                if out.patch_count is not None:
-                    # compile_mode=reduce-overhead (CUDA Graphs) では次 replay で
-                    # グラフ出力バッファが上書きされるため、保持する前に clone が必要
-                    pc = out.patch_count.detach().clone()
-                    interval_patches_tensor = pc if interval_patches_tensor is None else interval_patches_tensor + pc
-                if out.max_patch_count is not None:
-                    max_pc = out.max_patch_count.detach().clone()
-                    interval_max_patch_tensor = (
-                        max_pc
-                        if interval_max_patch_tensor is None
-                        else torch.maximum(interval_max_patch_tensor, max_pc)
-                    )
+                            out.logits.flatten(0, 1), labels.flatten(), ignore_index=-100, reduction="sum",
+                        ) / (grad_accum * loss_unit)
+                loss_denom = grad_accum * loss_unit
+                n_valid = (labels != -100).sum()
+                valid_labels = n_valid if valid_labels is None else valid_labels + n_valid
                 if global_step == 0:
                     timing_mark(f"step0_micro{micro}_before_backward", device)
                 bwd_start = start_gpu_section("backward")
@@ -2238,10 +2325,10 @@ def main() -> int:
                     )
                     stop_notice_printed = True
 
-            if cfg["optim"].get("grad_clip"):
-                torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), cfg["optim"]["grad_clip"]
-                )
+            grad_scale = loss_denom / valid_labels.clamp_min(1).float()
+            accum_loss_tensor = accum_loss_tensor * grad_scale
+            scale_and_clip_grads_(model.parameters(), grad_scale, cfg["optim"].get("grad_clip"))
+            consumed["bytes"] += bytes_this_step
             if fused_grad_accum:
                 verify_fused_grad_accum_buffers(base_model)
             opt_start = start_gpu_section("optimizer")
@@ -2279,7 +2366,7 @@ def main() -> int:
             if first_step_in_process:
                 first_step_in_process = False
                 print(f"[train] 初回 step 完了 ({time.perf_counter() - first_step_t0:.1f}s)。"
-                      f"次のログは step={min((global_step // log_every + 1) * log_every, total_steps)}",
+                      f"次のログは step={(global_step // log_every + 1) * log_every}",
                       flush=True)
             if device.type == "cuda" and sync_each_step:
                 torch.cuda.synchronize()
@@ -2345,12 +2432,14 @@ def main() -> int:
                 best_improved_tensor = best_improved_tensor | is_best_tensor
                 best_loss_tensor = torch.minimum(best_loss_tensor, ema_loss_tensor)
 
+            # save の判定と break を同じ値で行う。この後に来た signal は次の step で save する
+            stop_now = stop.requested
             should_save = not benchmark_mode and (
                 global_step % save_every == 0
-                or stop.requested
-                or global_step >= total_steps
+                or stop_now
+                or training_done()
             )
-            benchmark_done = benchmark_mode and global_step >= total_steps
+            benchmark_done = benchmark_mode and training_done()
             need_loss_scalar = (
                 global_step % log_every == 0
                 or should_save
@@ -2366,48 +2455,22 @@ def main() -> int:
                 section_ms = collect_section_ms()
                 interval_dt = max(time.perf_counter() - interval_t0, 1e-9)
                 cur_bytes_s = interval_bytes / interval_dt
-                patch_count = (
-                    float(interval_patches_tensor.cpu())
-                    if interval_patches_tensor is not None
-                    else 0.0
-                )
-                cur_patches_s = patch_count / interval_dt if patch_count > 0 else 0.0
-                bytes_per_patch = interval_bytes / patch_count if patch_count > 0 else 0.0
-                seq_count = (
-                    interval_bytes / int(context_length)
-                    if context_length
-                    else 0.0
-                )
-                patches_per_seq = patch_count / seq_count if seq_count > 0 else 0.0
-                max_patch_per_seq = (
-                    float(interval_max_patch_tensor.cpu())
-                    if interval_max_patch_tensor is not None
-                    else 0.0
-                )
+                cur_patches_s = interval_patches / interval_dt
+                bytes_per_patch = interval_bytes / interval_patches if interval_patches else 0.0
+                patches_per_seq = interval_patches / interval_rows if interval_rows else 0.0
+                bytes_per_seq = interval_bytes / interval_rows if interval_rows else 0.0
+                frame_fill = interval_bytes / interval_frame_bytes if interval_frame_bytes else 0.0
+                frame_len = interval_frame_bytes / interval_rows if interval_rows else 0.0
+                short_rows = interval_short_rows / interval_rows if interval_rows else 0.0
                 phase = (
                     "steady"
                     if global_step >= steady_after_steps and logs_emitted >= 2
                     else "warmup"
                 )
-                patch_capacity = 0.0
-                max_patches = getattr(base_model, "max_patches", None)
-                if max_patches and context_length:
-                    patch_capacity = (interval_bytes / int(context_length)) * int(max_patches)
-                patch_util = patch_count / patch_capacity if patch_capacity > 0 else 0.0
-                max_patch_util = (
-                    max_patch_per_seq / int(max_patches)
-                    if max_patches
-                    else 0.0
-                )
                 avg_fill_ratio = (
                     float(interval_fill_ratio_tensor.cpu()) / interval_fill_samples
                     if interval_fill_ratio_tensor is not None and interval_fill_samples > 0
                     else 1.0
-                )
-                patch_headroom = (
-                    int(max_patches) - max_patch_per_seq
-                    if max_patches
-                    else 0.0
                 )
                 denom_steps = max(interval_steps, 1)
                 fwd_ms = section_ms.get("forward", 0.0) / denom_steps
@@ -2416,23 +2479,6 @@ def main() -> int:
                 batch_ms = interval_cpu_ms["batch_wait"] / denom_steps
                 h2d_ms = interval_cpu_ms["h2d"] / denom_steps
                 step_ms = interval_cpu_ms["step"] / denom_steps
-                profile_text = ""
-                if latest_section_profile:
-                    forward_micro_ms = fwd_ms / max(int(grad_accum), 1)
-                    if "arbor_ms" not in latest_section_profile and "profile_error" not in latest_section_profile:
-                        measured_overhead = (
-                            latest_section_profile.get("bytelm_ms", 0.0)
-                            + latest_section_profile.get("patching_ms", 0.0)
-                        )
-                        latest_section_profile["arbor_ms"] = max(0.0, forward_micro_ms - measured_overhead)
-                    profile_text = (
-                        " "
-                        f"ByteLM_ms={latest_section_profile.get('bytelm_ms', 0.0):.1f}"
-                        f" patching_ms={latest_section_profile.get('patching_ms', 0.0):.1f}"
-                        f" Arbor_ms={latest_section_profile.get('arbor_ms', 0.0):.1f}"
-                    )
-                    if "profile_error" in latest_section_profile:
-                        profile_text += " profile_error=1"
                 source_stats = (
                     train_loader.source_stats()
                     if hasattr(train_loader, "source_stats")
@@ -2461,17 +2507,21 @@ def main() -> int:
                                 source_stats.get("source_names") or [], emitted
                             )
                         }
+                patch_text = (
+                    f"patches/s={cur_patches_s:.0f} bytes/patch={bytes_per_patch:.2f} "
+                    f"bytes/seq={bytes_per_seq:.0f} patches/seq={patches_per_seq:.1f} "
+                    f"frame={frame_len:.0f} frame_fill={frame_fill * 100:.1f}% short_rows={short_rows * 100:.1f}% "
+                    if packer is not None
+                    else ""
+                )
                 print(
                     f"step={global_step} loss={cur_loss:.4f} ema={cur_ema:.4f} "
-                    f"bytes/s={cur_bytes_s:.0f} patches/s={cur_patches_s:.0f} "
-                    f"bytes/patch={bytes_per_patch:.2f} patches/seq={patches_per_seq:.0f} "
-                    f"max_patch/seq={max_patch_per_seq:.0f} patch_headroom={patch_headroom:.0f} "
-                    f"patch_util={patch_util * 100:.1f}% max_patch_util={max_patch_util * 100:.1f}% "
+                    f"bytes/s={cur_bytes_s:.0f} {patch_text}"
                     f"pack_fill={avg_fill_ratio * 100:.1f}% "
                     f"fwd_ms={fwd_ms:.1f} bwd_ms={bwd_ms:.1f} opt_ms={opt_ms:.1f} "
                     f"batch_ms={batch_ms:.1f} h2d_ms={h2d_ms:.1f} step_ms={step_ms:.1f} "
                     f"phase={phase} lr={cur_lr:.2e}"
-                    f"{'' if accum_schedule.is_constant else f' accum={grad_accum}'}{profile_text}"
+                    f"{'' if accum_schedule.is_constant else f' accum={grad_accum}'}"
                 )
                 with metrics_path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps({
@@ -2484,12 +2534,11 @@ def main() -> int:
                         "patches_s": round(cur_patches_s),
                         "bytes_per_patch": round(bytes_per_patch, 6),
                         "patches_per_seq": round(patches_per_seq, 6),
-                        "max_patch_per_seq": round(max_patch_per_seq, 6),
-                        "patch_headroom": round(patch_headroom, 6),
-                        "patch_util": round(patch_util, 6),
-                        "max_patch_util": round(max_patch_util, 6),
+                        "bytes_per_seq": round(bytes_per_seq, 3),
+                        "frame_fill": round(frame_fill, 6),
+                        "frame_len": round(frame_len, 1),
+                        "short_rows": round(short_rows, 6),
                         "pack_fill": round(avg_fill_ratio, 6),
-                        "patch_capacity": round(patch_capacity, 3),
                         "fwd_ms": round(fwd_ms, 3),
                         "bwd_ms": round(bwd_ms, 3),
                         "opt_ms": round(opt_ms, 3),
@@ -2497,7 +2546,6 @@ def main() -> int:
                         "h2d_ms": round(h2d_ms, 3),
                         "step_ms": round(step_ms, 3),
                         "phase": phase,
-                        "section_profile": latest_section_profile,
                         "byte_kind_bpb": byte_kind_bpb,
                         "source_byte_ratios": source_byte_ratios,
                         "source_stats": source_stats,
@@ -2506,21 +2554,22 @@ def main() -> int:
                 interval_t0 = time.perf_counter()
                 interval_bytes = 0
                 interval_steps = 0
-                interval_patches_tensor = None
-                interval_max_patch_tensor = None
+                interval_patches = 0
+                interval_rows = 0
+                interval_short_rows = 0
+                interval_frame_bytes = 0
                 interval_fill_ratio_tensor = None
                 interval_fill_samples = 0
                 interval_byte_kind = {}
                 logs_emitted += 1
                 for key in interval_cpu_ms:
                     interval_cpu_ms[key] = 0.0
-                latest_section_profile = None
             accum_loss_tensor = None
 
             # best はトラッキングのみ。実保存は定期 / 中断 / 最終 step に限定する.
             # 毎 step ベスト更新で save するとディスクを食いつぶすので分離.
             if should_save:
-                stop_save = stop.requested
+                stop_save = stop_now
                 validation_results: dict[str, float] | None = None
                 is_best = (
                     bool(best_improved_tensor.cpu())
@@ -2531,13 +2580,19 @@ def main() -> int:
                     print(
                         "[train] stop checkpoint: skipping validation for fast shutdown"
                     )
-                if cpu_prefetcher is not None:
+                def loader_state():
                     # loader state と未消費 batch を同一瞬間のペアで取る (排他は内部 lock)
-                    dl_state, pending_cpu = cpu_prefetcher.state_dict()
-                    if dl_state is not None and pending_cpu:
-                        dl_state["_cpu_prefetch_pending"] = pending_cpu
+                    if cpu_prefetcher is not None:
+                        return cpu_prefetcher.state_dict()
+                    return (train_loader.state_dict() if hasattr(train_loader, "state_dict") else None), []
+
+                packed_state = packed_pending = None
+                if packer_prefetcher is not None:
+                    (dl_state, pending_cpu), packed_state, packed_pending = packer_prefetcher.state_dict(loader_state)
                 else:
-                    dl_state = train_loader.state_dict() if hasattr(train_loader, "state_dict") else None
+                    dl_state, pending_cpu = loader_state()
+                if dl_state is not None and pending_cpu:
+                    dl_state["_cpu_prefetch_pending"] = pending_cpu
                 if (
                     dl_state is not None
                     and cuda_prefetch
@@ -2546,6 +2601,9 @@ def main() -> int:
                     prefetched = data_iter.state_dict()
                     if prefetched is not None:
                         dl_state["_cuda_prefetch_next_batch"] = prefetched
+                if dl_state is not None and packed_state is not None:
+                    dl_state["_patch_packer"] = packed_state
+                    dl_state["_packed_pending"] = packed_pending
 
                 # P0: validation開始前に、このoptimizer stepのmodel/optimizer/
                 # scheduler/dataloader stateをrecovery checkpointとして確定する。
@@ -2574,7 +2632,7 @@ def main() -> int:
                     recovery_meta,
                     config=effective_cfg,
                     is_best=is_best,
-                    is_final=global_step >= total_steps,
+                    is_final=training_done(),
                     force_sync=stop_save,
                 )
                 ckpt.wait_for_pending_save()
@@ -2597,6 +2655,7 @@ def main() -> int:
                         use_autocast,
                         int(validation_cfg.get("max_batches", 16)),
                         batch_cache=validation_batch_cache,
+                        packer_factory=make_packer if packer is not None else None,
                     )
                     mean_bpb = validation_results.get("mean_bpb")
                     if mean_bpb is None:
@@ -2645,7 +2704,7 @@ def main() -> int:
                 if probes_enabled:
                     probes_at_checkpoint(saved_dir, global_step)
 
-            if stop.requested:
+            if stop_now:
                 print("[train] stop requested, exiting cleanly.")
                 break
             if args.dry_run:
@@ -2657,6 +2716,8 @@ def main() -> int:
 
     if isinstance(data_iter, CudaBatchPrefetcher):
         data_iter.close()
+    if packer_prefetcher is not None:
+        packer_prefetcher.close()
     if cpu_prefetcher is not None:
         cpu_prefetcher.close()
     data_iter = None
