@@ -543,3 +543,312 @@ source hashは `logs/native_review/environment_final.json` に記録する。
 - FP16追加後のnative専用GPUテスト: **18 passed**、40.11秒。
   FP32/BF16/FP16のpacked演算・paged GQA、SSD、export/load、モデル全体、sampling、seed/UTF-8を確認。
   `logs/native_review/native_final.xml` / `native_final.log`。443件の回帰と重複するため件数を単純加算しない。
+
+## 2026-12-04 実学習・比較実験への移行（§13）
+
+### 方針・実装範囲
+
+- 開始HEAD: `2a1b31d0e376026fa8d67c2975d71f537ce79cee`。
+  ブランチ: `codex/review-training-inference-contracts`。Windows側の開始時worktreeはclean。
+- 目的をアーキテクチャ研究・学習・評価の正当性へ変更した。
+  専用推論エンジン、packed推論高速化、serving、ビルド環境再構築を追加開発の目標にしない。
+- 既存trainer、ByteLM/Arbor、`local_bitnet`、既存Entropyサイズconfig生成scriptを使う。
+  新しいscriptは実験の分離、固定データの保存、計測、checkpointからの評価を行う。
+  モデル構造・Entropy threshold・無制限patch長の規則は変更しない。
+- 本節の短時間探索を研究全体の完了と扱わない。小さいbyte予算・単一seedの結果から、
+  長期学習後の品質、スケーリング、他ドメインへの一般化を結論しない。
+
+### 実験環境と既存資産
+
+- RTX 4090、VRAM 23,028 MiB、driver 617.42。調査時の使用量約2.8 GiB。
+  Dドライブ空き約157 GiB。Windowsに学習中のPythonはなく、既存Dockerコンテナは停止中だった。
+  既存コンテナの起動・停止は行っていない。
+- 既存イメージ `cado-nfs-cognition:latest` と既存Linux Python 3.13 / PyTorch 2.14.0+cu130、
+  Triton 3.8.0、datasets 4.8.5、CUDA toolkit 13.0.88を再利用した。環境を再構築していない。
+  今回専用コンテナは `arbor-research-20261204`。
+- ユーザー指示により専用venvを作成した。
+  `/workspace/logs/research_20261204/venv` は `--system-site-packages --without-pip` で
+  既存CUDA依存を参照する。新規依存のインストールや既存packageの変更は行っていない。
+  Windows上の補助チェックには既存 `.venv-review` を使用する。
+- `checkpoints` は `/mnt/nas/checkpoints` へのLinuxリンクで、このコンテナから実体が見えない。
+  既存学習済みcheckpoint、`~/datasets/reazonspeech_text` と他の保存済みコーパスの再利用は
+  **Blocked（保存先未接続）**。既存ファイルを交換・上書きしていない。
+  利用可能なランダムbyteファイルを実データの代用にしない。
+
+### データと比較条件
+
+- 最初の予備実験はfineweb-edu単独、固定revision
+  `87f09149ef4734204d70ed1d046ddc9ca3f2b8f9`。
+  学習417文書 / 2,101,176 bytes、検証15文書 / 87,489 bytes。
+  成果物は `logs/research_20261204/`。標準の複数ソース学習とは区別する。
+- 比較実験は `configs/arbor.yaml` の全8ソースを固定revisionで取得した短時間用subsetを使う。
+  保存済みコーパスを再利用したものではない。
+
+| ソース | 設定上のbyte比率 |
+|---|---:|
+| fineweb2_ja | 0.465 |
+| wikipedia_ja | 0.190 |
+| aozora_modern | 0.020 |
+| japan_law | 0.005 |
+| fineweb_edu_en | 0.120 |
+| fineweb_en | 0.050 |
+| finemath_4plus | 0.060 |
+| opc_code_web | 0.090 |
+
+- 学習435文書 / 2,208,731 bytes、検証58文書 / 393,672 bytes。
+  全ソースを通じて文書内容hashのtrain/validation重複は0。
+  元のtext filterを適用した。revision、文書hash、ファイルSHA256、棄却数は
+  `logs/research_mixture_20261204/data_manifest.json` に保存する。
+  設定比率と実際の消費比率を混同せず、trainerのsource_statsも記録する。
+- Seed=42、shuffleなしの固定データ順、context=1024、microbatch=1、accum=1、BF16計算。
+  ByteLMはFP32 parameter、window512、AdamW/WSD、100 optimizer steps、warmup10。
+  5サイズすべて同じデータ・順序・validation・optimizer・scheduler・byte予算を使う。
+  元の長期学習設定のwarmup1000と区別する。
+- ArborはGlobal2048×20 / Local768×1・2 / hash230.4Mの標準1B構造を維持する。
+  短時間実験ではmax_bytes=1024、固定patch軸=1024、byte bucket=[1024]。
+  packed ternary / kmajor_single_dot / custom_op / auto tuning / int8_block backward /
+  torch.compile reduce-overhead / FP32 AdamW state / stochastic parameter roundingを使う。
+  Entropy prefetchはsynchronous。CPU/H2D prefetchを止めて観測条件を固定する。
+- 混合Arborの終了予算は102,400 consumed input bytes。最後の系列による超過と
+  raw-byte target数を別記する。同一FLOPs・同一wall timeの比較ではない。
+  seq_patchesの変更は固定padding枠であり、個々のpatch長上限や境界予算guardではない。
+- この8ソースpilotはEntropy LMの元の全ソースrecipe（ReazonSpeech等を含む）の再現ではない。
+  Entropy LMサイズ比較の公平性のため、全候補で同じ8ソース条件を使う。
+
+### 仮説と検証方法
+
+1. 小さいEntropy LMは同じbyte予算で品質と費用の異なる組合せを示す。
+   19M / 38M / 41M / 55M / 83Mを実学習し、BPBと実測時間を比較する。
+   非83M候補の追加本体実験は測定済みValidation BPBで選び、patch長・個数の均一性を使わない。
+2. LocalのBF16化による初期学習挙動を、全階層BitNetと比較する。
+   `local_bitnet: false` だけを変更する。単一LR・単一seedの短時間結果で最終優劣を断定しない。
+3. StaticとEntropyは同じ連続データと検証byteに対して比較する。
+   Entropyの補助モデル費用を含め、実際の消費byteと固定padding上の計算量を区別する。
+4. 学習済み本体をstrict復元し、正常Global / zero / 別系列Globalへの置換を診断する。
+   別アーキテクチャを再学習した比較とは区別する。遠方prefix変更の評価では
+   Local window=nullもprefixを見られるため、Globalだけの寄与と解釈しない。
+
+### 初回予備学習の測定結果
+
+- 英語単独83M ByteLM: 100 optimizer steps / 102,400 consumed input bytes。
+  step10 loss=3.3573、step100 loss=2.5774。
+  held-out raw-byte BPB: step50 **4.0367** → step100 **3.8049**。
+  実際のstep50/100にmodel、optimizer、scheduler、RNG、dataloader、完全configを保存した。
+- 100 stepの勾配は有限。parameter先頭64要素ずつのsampleでは99 stepで更新を観測した
+  （初回LR=0のstepは更新0）。このsampleを全要素のupdate検証と同一視しない。
+- peak allocated=1.408 GiB、steady区間のraw target換算速度の中央値=15,634 bytes/s。
+  計測用gradient/update hookを含む。checkpoint保存・validationを含む区間もあり、
+  最適化済み本走の速度として扱わない。trainer内の所要時間=63.52秒。
+- 線形GEMMのdense相当学習FLOPs概算=5.086×10^13。
+  attention積、量子化、optimizer、packingの演算を含まない部分見積りである。
+  low-bit hardwareのinteger演算数や完全な学習FLOPsとは区別する。
+
+### 起動時の問題・検証範囲
+
+- 計測ラッパーのoptimizer hook import漏れ、および実験configのEntropy参照不足を修正した。
+  失敗はoptimizer step前。失敗ログを別名で保持し、実施済み学習に算入しない。
+- 導入済みNinjaがPATHにないことによるCUDA境界extension起動失敗を、
+  既存Python binをPATHへ追加して解消した。既存packageは交換していない。
+- remote parquetの終了待ちは既存trainerにも記録済みの問題。
+  データsnapshotの同期保存完了後に今回専用の準備プロセスを終了し、
+  準備scriptも既存trainerと同様にflush後に終了する。
+- Linux専用venvの `tests/test_eval_split.py tests/test_checkpoint.py`: **13 passed**。
+  Windowsでは同じcheckpointテストに既知のfsync失敗があり、**9 failed / 4 passed**。
+  Windows上でcheckpoint公開が使えるという保証を加えない。
+- 本作業でモデル数学やSTEを変更していない。既存443件のGPU回帰を今回再実行したとは扱わない。
+  元の4.0–4.7%勾配再実行差の原因特定、全FP32/BF16/atomic/compiled条件の切り分けは
+  **Needs Experiment**のまま。有限gradientとその再現性は別の条件である。
+
+### 実行と成果物
+
+```bash
+# 既存イメージを再利用したコンテナ内。専用venvは事前作成済み。
+bash scripts/run_research_pilot.sh run --config logs/research_20261204/entropy_configs/baseline_83m.yaml
+bash scripts/run_research_pilot.sh run --config logs/research_20261204/arbor_baseline.yaml
+# 他のGPU学習終了後に直列実行する。
+bash scripts/run_research_suite.sh
+python scripts/summarize_research_pilot.py logs/research_mixture_20261204
+```
+
+各runの `pilot_manifest.json`、`runner_source.py`、`gradient_updates.jsonl`、`metrics.jsonl`、
+`step_*/config.yaml`、`meta.json`、checkpoint一式、stdoutを保持する。
+manifestはGit SHA、source hash、実行引数、venv、GPU、PyTorch、経過時間を記録する。
+初期のLinux Git statusにはWindows CRLFによる見かけの差分が含まれるため、
+後続runではGit設定をprocess環境内だけで揃える。リポジトリ設定を書き換えない。
+
+混合データの学習・checkpoint復元・下流評価・Global介入・Entropy文脈監査は、
+runの終了コードと保存済み測定値が得られてから実施済みへ更新する。
+HellaSwagは固定revision `218ec52e09a7e7462a5400043bb9a69a41d06b76` の検証先頭16例を
+byte平均NLLで選択する探索診断。完全なbenchmarkや最終test精度ではない。
+
+### 28件の状態の再整理
+
+この表は推論エンジン完成を必須とした以前の優先順位を置き換える。
+Withdrawnは速度・serving開発要求を指し、既存推論の数学的な不具合の修正を免除しない。
+
+| ID | 状態 | 今回の研究方針における扱い |
+|---|---|---|
+| TRAIN-01 | Partially Fixed | 既存fail-fastを利用。新規実学習では学習済みEntropy checkpointを必須とする。 |
+| TRAIN-02 | Deferred | SFTは現在のSingle-GPU事前学習を妨げるP0としない。 |
+| TRAIN-03 | Partially Fixed | Single GPUで実学習。multi-GPUは未測定。 |
+| TRAIN-04 | Needs Experiment | 学習済みLMの文脈・precision・chunk依存監査結果を待つ。 |
+| TRAIN-05 | Partially Fixed | 保存テスト成功。実checkpointからの継続学習とexact resume適用性は分けて検証。 |
+| TRAIN-06 | Verified | raw-byte BPBとobjectiveを分離して実学習ログに保存。対象範囲を超える評価保証ではない。 |
+| TRAIN-07 | Needs Experiment | 4.0–4.7%勾配差の原因未確定。今回の有限勾配を再現性の証明に使わない。 |
+| TRAIN-08 | Needs Experiment | 実学習のpadding/bytes/sを記録。固定枠をpatch均一化と混同しない。 |
+| TRAIN-09 | Partially Fixed | 同期policyを使用。compiled本走のoverlap比較は未実施。 |
+| TRAIN-10 | Needs Experiment | hash容量を維持。無効化・規模別の再学習比較は未実施。 |
+| INFER-01 | Partially Fixed | SSDの既存正当性対応を維持。native完成・高速化要求は撤回。 |
+| INFER-02 | Partially Fixed | 既存padding契約を維持。汎用batch推論は今回のP0にしない。 |
+| INFER-03 | Needs Experiment | 実学習checkpointの復元・参照推論の実測を追跡。 |
+| INFER-04 | Withdrawn | native Tensor Core prefill高速化。 |
+| INFER-05 | Withdrawn | paged/shared KVの高度化・serving統合。状態の正当性はINFER-03へ残す。 |
+| INFER-06 | Partially Fixed | 長文脈の正当性は追跡。性能最適化の完成は要求しない。 |
+| INFER-07 | Withdrawn | 専用packed推論エンジン・GEMM高速化。量子化の数学的問題は修正対象。 |
+| INFER-08 | Withdrawn | decoder projection cacheの追加高速化。既存cacheの正当性は維持。 |
+| INFER-09 | Withdrawn | GPU resident制御・sampling・DualClock完成。 |
+| INFER-10 | Withdrawn | speculative decoding。 |
+| INFER-11 | Withdrawn | continuous batching、prefix cache、serving。 |
+| RESEARCH-01 | Deferred | Token Transformer/BitNet/BLT/Arbor比較は後続の計算予算で実施。 |
+| RESEARCH-02 | Needs Experiment | 5サイズの実学習と本体への品質影響を優先。 |
+| RESEARCH-03 | Needs Experiment | Global寄与とLocal量子化を優先。介入診断と再学習の結論を区別。 |
+| RESEARCH-04 | Deferred | window、SSD、GQAの追加実学習は優先度B/C。 |
+| RESEARCH-05 | Deferred | hash/poolingの再学習は優先度B。 |
+| RESEARCH-06 | Needs Experiment | Static/Entropyの実学習比較を優先。均一性を選定指標にしない。 |
+| RESEARCH-07 | Deferred | shared encoder等は独立した探索であり、今回の学習開始条件としない。 |
+
+## Windowsネイティブへの移行と実測の確定（2026-12-04、上記の状況を更新）
+
+### 実行環境と修正
+
+- ユーザー指示に従い、今回専用Dockerコンテナを停止した。以後の学習はWindows上の
+  `.venv-cuda\Scripts\python.exe` から実行した。既存 `.venv-review` は変更していない。
+  Python 3.13.16、PyTorch **2.14.0+cu130**、Triton Windows **3.8.0.post29**、RTX4090。
+  `platform.system()=Windows`、CUDA device=`cuda:0`、実GPU backwardとoptimizer更新を確認した。
+- `requirements-windows.txt` と `scripts/train_windows.ps1` を追加した。
+  Windowsの並列Inductor poolは `pass_fds not supported on Windows` で失敗するため、
+  Windowsの既定compile threadを1にした。torch.compile自体は有効のまま。
+  wrapperはUTF-8、venv PATH、HF/Triton/Inductorの書込み先を設定する。
+- Windowsで再現したread-only fdのfsync失敗を修正した。payloadは書込み可能fdでflushし、
+  metadata/stepの公開には `MoveFileExW(MOVEFILE_WRITE_THROUGH)` を使用する。
+  Windowsのdirectory fsyncを単に省略して既存POSIX保証と同一だと主張するものではない。
+  [使用APIの仕様](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)。
+- Windowsではsymlink作成権限が無かった（WinError1314）。latest/best/finalをversion付き
+  JSON pointer fileとして原子的に更新し、trainer・参照推論・Entropy checkpoint読込みで解決する。
+  POSIXでは従来のsymlinkを維持する。無効なformatとroot外への参照は拒否する。
+  config入出力もUTF-8を明示した。CUDA extensionのMSVC向け最適化flagは `/O2` とした。
+- 複数ソースの並列open中、HF内部の `tqdm.contrib.concurrent.ensure_lock` が同じ未初期化lockを
+  複数contextで削除し、`AttributeError: tqdm has no attribute _lock` になる起動失敗を再現した。
+  worker起動前に公開API `tqdm.get_lock()` で初期化する。データ順・比率・モデル計算は変更しない。
+  barrierで競合を再現する回帰テストは修正前に失敗し、修正後に成功した。
+- 実resumeで、`optim.total_steps` 使用時に `consumed_bytes` が復元されず0から再計数される
+  記録バグを発見した。51200-byte checkpointから50 steps継続しても51200と記録されていた。
+  step基準でも保存された累積値を復元するよう修正した。
+  実trainerの中断・復元を使う統合テストは修正前に8対16で失敗し、修正後に成功した。
+  byte基準schedulerのmissing-metadata拒否は維持する。
+
+### Entropy LM 5サイズの実学習比較 — 実施済み
+
+全候補をWindows CUDAで新規学習した。既存サイズ生成scriptの構造を利用し、前記8ソースの
+同じ固定subset、seed42、100 optimizer steps、context1024、microbatch1、accum1、window512、
+BF16計算/FP32 parameter、FP32 AdamW、LR4e-4、WSD/warmup10に揃えた。
+各候補の消費input=**102400 bytes**、有効raw target=**102342 bytes**。
+検証raw target=**32752 bytes**。全8ソースの実消費が正で、ソース別消費byte vectorも5候補で一致した。
+
+| LM | Validation BPB ↓ | steady valid bytes/s | peak allocated GiB | model FLOPs概算 T | trainer wall秒 |
+|---|---:|---:|---:|---:|---:|
+| 19M | **4.175783** | 34628 | 0.379 | 13.129 | 39.67 |
+| 38M | 4.439869 | 20533 | 0.725 | 26.176 | 41.82 |
+| 41M | 4.479338 | 33903 | 0.723 | 27.666 | 27.50 |
+| 55M | 4.426860 | 27469 | 0.951 | 36.847 | 33.52 |
+| 83M | 4.620507 | 20312 | 1.408 | 55.208 | 62.43 |
+
+- 仮説「同一の短いbyte予算でも83Mが最良BPB」は支持されなかった。この範囲では19Mが
+  品質・費用とも有望。次の候補は19Mとするが、**本走のEntropy LMを交換する決定ではない**。
+  単一seed/LR・わずか0.1MBの結果であり、十分に学習した83Mとの優劣は未検証。
+  次はbyte予算とLR条件を追加して初期の最適化速度と容量差を分ける。
+- speedはgradient/update診断を含むsteady区間の中央値。cold compile・保存・validationを含む
+  trainer wallも併記した。cache利用状況も異なるためwallだけで固有の速度差を断定しない。
+  同一byte予算の比較であり、同一FLOPs・同一時間の比較ではない。
+- FLOPsはdense相当linear forward/backwardにcausal-window QK/PVを加えた概算。
+  文書resetを無視するattention上側見積りで、norm/activation/loss/embedding/optimizer/packingは除外する。
+  実測hardware演算数ではない。linearだけの見積りもJSONへ別保存した。
+- 5候補とも100回のgradientが有限で、初回LR=0を除く99回にsampled parameter updateを観測。
+  全parameterの全要素が更新されたという意味ではない。
+
+### 復元・評価・継続学習 — 実施済み／Exact Resumeは未達
+
+- 5モデルすべてをcheckpointからfresh modelへstrict復元し、同一validationを再評価した。
+  raw target数は保存時と一致。BPB差の最大絶対値は約 **2.46e-5**。
+  各モデルから実際に生成したが、100 stepsの文章は未熟であり生成品質達成とは扱わない。
+- 固定HellaSwag validation先頭16例のbyte平均NLL選択精度は、19M=1/16、38M=1/16、
+  41M=3/16、55M=3/16、83M=4/16。非常に小さい探索診断であり、完全な下流benchmarkではない。
+  BPBで有望な19Mがこの診断で優位とはいえず、BPBのみから一般的品質を断定しない。
+- 83Mのstep50を別出力先へ復元し、実際にstep100まで50 optimizer steps継続した。
+  byte計数修正後は、連続run/復元runとも **102400 consumed bytes**。
+  連続runとの差はweight相対L2=**4.81e-4**、Validation BPB差=**+0.0003375**。
+  原因は未確定で、有限精度誤差と決めつけない。**bitwise一致・Exact Resume達成とは報告しない**。
+  local snapshot内容は固定したが、data.resume_modeはbest_effortである。
+- ユーザー向けwrapperの `-CheckpointDir` と `-Resume` も実83M checkpointで確認した。
+  元のstep50/100と失敗時ログは保持し、旧成果物を上書きしていない。
+
+### Windows移行前に完了した1Bの観測
+
+英語単独の全BitNet本体は100 steps、混合データのLocal BF16とStaticは各101 stepsで学習した。
+それぞれcheckpoint・Validation BPB・生成を保存した。混合Local BF16のBPB=4.464779、
+混合Static=4.601029。**両者はpatchingとLocal量子化の2変数が違うため、この差をablation結果にしない**。
+混合全BitNet baselineはtqdm競合でstep前に失敗し、Windows移行の指示時点で再実行を止めた。
+
+学習済み本体の英語2文書・2044 raw targetsによるGlobal出力の介入診断：
+
+| 本体 | 正常BPB | Global zero | 別系列Global |
+|---|---:|---:|---:|
+| Local BF16 / Entropy | 4.439881 | 4.466095 | 4.439589 |
+| 全BitNet / Static | 4.513244 | 4.522100 | 4.513107 |
+
+zero化の影響はある一方、別系列置換への品質反応は極めて小さい。強い文脈依存を確認できるという
+初期仮説はこの短時間runでは支持されなかった。学習量、Local全履歴経路、residual/cross attentionを
+追加調査する。再学習した別アーキテクチャの優劣や、Global不要という結論には使わない。
+遠方prefix変更はLocal window=nullも見られるため、Globalだけの寄与と解釈しない。
+
+### NAS・阻害要因・検証の最終状態
+
+- NASはユーザー指定の `\\192.168.20.100\wsl-volume\checkpoints` から読み取れた。
+  本体74043-stepとEntropy LM200000-stepのconfig/meta/weightsをローカルへコピーした。
+  元モデルは旧commit `53226ae...` のものであり、ユーザーの指摘に従い、今回の品質比較へ混ぜない。
+  この接続確認により「既存checkpoint保存先未接続」のBlockedは解消した。
+  既存の本体内Entropy LMは交換していない。
+- Windowsのfull Arbor境界CUDA extensionは **Blocked**。
+  Ninja/PATHを設定しても `where cl` が失敗する。MSVC C++ Build Toolsの導入は
+  installer code1602で中断しており、cl.exe未導入。境界extensionを弱いfallbackへ変更していない。
+  したがってWindowsの1B学習、対応する量子化/patchingの統制比較、選んだ19Mを用いた
+  本体再学習は完了扱いにしない。既存の単体packed-ternary GPU経路の成功と区別する。
+- Windows関連CPU回帰: **346 passed / 10 CUDA tests skipped**。
+  `logs/windows_native_20261204/cpu_regressions_final.xml`。
+  checkpoint/data単体は37件成功。GPU training contractの4件は **2 passed / 2 failed**：
+  packed ternaryのforward/backward/optimizer/cache更新と外部grad buffer accumulationは成功。
+  Arborを含む2件は未構築の境界extensionで失敗した。完全なGPU回帰成功とは扱わない。
+- 既存の4.0–4.7% gradient再実行差の原因調査、全階層BF16、window/SSD/hash/pooling、
+  MHA/GQA、Token各方式、スケーリングは未実施／Needs ExperimentまたはDeferred。
+  研究全体の完了・1Bの品質保証は宣言しない。長期本走は開始していない。
+
+### 成果物と次のコマンド
+
+Gitへ残す測定記録は `docs/experiments/windows_entropy_pilot_20261204.json`。
+ドメイン別BPB、loss/BPB/LR曲線、source revision・hash、実消費比率、checkpointのSHA256、
+実行manifest、推定FLOPs、復元結果を収録する。実験時HEADは冒頭の `2a1b31d...`＋dirty treeで、
+各manifest/source hash/runner sourceを実験成果物へ保存した。実験後のコミットをrunのSHAと偽らない。
+raw logs、完全config、checkpoint、optimizer/scheduler/RNG/data状態、生成文は
+`logs/windows_native_20261204/` 以下に保存し、巨大binaryはGitへ入れない。
+
+標準Entropy LM本走をWindowsで開始するコマンド（**200000 stepsの長期設定**）：
+
+```powershell
+.\scripts\train_windows.ps1 -Config .\configs\entropy_lm.yaml -CheckpointDir .\checkpoints_windows\entropy_lm
+# 再開
+.\scripts\train_windows.ps1 -Config .\configs\entropy_lm.yaml -CheckpointDir .\checkpoints_windows\entropy_lm -Resume latest
+```
+
+`data_files` は実在するWindowsの配置に合わせる。`checkpoints` はこのcheckoutではLinux向け
+リンクなので、新しいWindows保存先を明示する。pilotの短時間成功を長期・全データ設定の
+検証済みと同一視しない。長期のGPU時間・保存容量の予算確認が済むまで本走は開始しない。

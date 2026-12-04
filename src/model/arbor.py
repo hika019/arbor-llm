@@ -2046,6 +2046,9 @@ def build_arbor(
 
         if not cfg.entropy_model_ckpt:
             raise ValueError("entropy_model_ckpt is required for a fresh entropy run")
+        from src.checkpoint_paths import resolve_checkpoint_reference
+
+        cfg.entropy_model_ckpt = str(resolve_checkpoint_reference(Path(cfg.entropy_model_ckpt)))
         if not (Path(cfg.entropy_model_ckpt) / "model.safetensors").is_file():
             raise FileNotFoundError(
                 f"entropy_model_ckpt={cfg.entropy_model_ckpt}: model.safetensors is required"

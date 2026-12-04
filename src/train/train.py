@@ -32,7 +32,8 @@ from typing import Any, Callable
 
 # torch import / CUDA 初期化より前に効かせる必要がある env (env.sh と二重で保険).
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "2")
+# Inductor's parallel worker pool passes POSIX file descriptors to subprocesses.
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1" if os.name == "nt" else "2")
 os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
 
 import torch
@@ -419,7 +420,7 @@ def training_length(optim_cfg: dict) -> tuple[int | None, int | None]:
 
 
 def load_config(path: Path) -> dict:
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
@@ -1677,7 +1678,7 @@ def main() -> int:
         saved_data_cfg = None
         saved_optim_cfg = None
         if saved_cfg_file is not None and saved_cfg_file.exists():
-            saved_cfg = yaml.safe_load(saved_cfg_file.read_text()) or {}
+            saved_cfg = yaml.safe_load(saved_cfg_file.read_text(encoding="utf-8")) or {}
             saved_model_cfg = saved_cfg.get("model", {})
             saved_data_cfg = saved_cfg.get("data")
             saved_optim_cfg = saved_cfg.get("optim")
@@ -1746,10 +1747,10 @@ def main() -> int:
                 print(f"[train] bitnet_weight_cache refreshed after resume layers={refreshed}")
         global_step = meta.global_step
         best_loss = meta.best_loss
-        if total_bytes:
-            if "consumed_bytes" not in meta.extra:
-                raise SystemExit("[train] ERROR: checkpoint に consumed_bytes が無く optim.total_bytes の進行を復元できない")
+        if "consumed_bytes" in meta.extra:
             consumed["bytes"] = int(meta.extra["consumed_bytes"])
+        elif total_bytes:
+            raise SystemExit("[train] ERROR: checkpoint に consumed_bytes が無く optim.total_bytes の進行を復元できない")
         pending_prefetch_batch = None
         pending_cpu_batches = None
         pending_packer_state = None

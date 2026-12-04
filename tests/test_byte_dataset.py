@@ -7,6 +7,51 @@ from src.data.byte_dataset import build_byte_dataloader
 from src.data.text_filter import evaluate_text_filter
 
 
+def test_parallel_source_open_preserves_tqdm_lock(monkeypatch):
+    """Concurrent HF builders must not delete each other's progress lock."""
+    pytest.importorskip("datasets")  # initialize its tqdm subclass before substituting the race fixture
+    import threading
+    from tqdm.contrib import concurrent
+
+    get_lock_barrier = threading.Barrier(2)
+    opened_barrier = threading.Barrier(2)
+
+    class Progress:
+        _lock = None
+
+        @classmethod
+        def get_lock(cls):
+            # Force both worker contexts to observe an uninitialized lock in
+            # the failing implementation. A main-thread initialization avoids
+            # this interleaving without serializing the actual source opens.
+            if threading.current_thread() is not threading.main_thread():
+                get_lock_barrier.wait(timeout=5)
+            cls._lock = threading.RLock()
+            return cls._lock
+
+        @classmethod
+        def set_lock(cls, lock):
+            cls._lock = lock
+
+    class Stream:
+        def select_columns(self, columns):
+            return self
+
+    def open_source(*args):
+        with concurrent.ensure_lock(Progress):
+            opened_barrier.wait(timeout=5)
+        return Stream()
+
+    monkeypatch.setattr(concurrent, "tqdm_auto", Progress)
+    monkeypatch.setattr("tqdm.auto.tqdm", Progress)
+    monkeypatch.setattr("src.data.byte_dataset._load_hf_streaming", open_source)
+    ds = ByteStreamDataset(sources=[{"path": "a"}, {"path": "b"}], context_length=16,
+                           packing="document")
+    streams, specs = ds._build_hf_source_streams()
+    assert len(streams) == 2 and [s["path"] for s in specs] == ["a", "b"]
+    assert Progress._lock is not None
+
+
 def test_hf_stream_uses_byte_offset(monkeypatch):
     ds = ByteStreamDataset(source="dummy", context_length=3, byte_offset=4)
     monkeypatch.setattr(ds, "_build_hf_stream", lambda: iter([{"text": "abcde"}]))

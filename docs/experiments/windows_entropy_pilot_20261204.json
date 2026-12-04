@@ -1,0 +1,2019 @@
+{
+  "date": "2026-12-04",
+  "platform": "native Windows / RTX4090",
+  "torch": "2.14.0+cu130",
+  "triton": "3.8.0.post29",
+  "original_git_sha": "2a1b31d0e376026fa8d67c2975d71f537ce79cee",
+  "worktree_dirty_during_runs": true,
+  "interpretation": "100-step exploration only; one seed/LR. Not a final architecture ranking or full downstream benchmark.",
+  "all_source_consumption_vectors_equal": true,
+  "all_eight_sources_consumed": true,
+  "source_snapshots": [
+    {
+      "id": "fineweb2_ja",
+      "source": "HuggingFaceFW/fineweb-2",
+      "name": "jpn_Jpan",
+      "revision": "af9c13333eb981300149d5ca60a8e9d659b276b9",
+      "weight_bytes": 0.465,
+      "bytes": {
+        "train": 268659,
+        "validation": 40828
+      },
+      "files": {
+        "train": {
+          "documents": 65,
+          "sha256": "762e6fb84740130271dc29bd236be8b6d252ce2c767b0a41742e5c56b36e2147",
+          "document_hashes": [
+            "c7b588cb40f98bbeda4b00aad5bbd657",
+            "7c73889ae89f37e52d7e5edcd786b8af",
+            "11a397dcf593a249c7e08f7c0810aecd",
+            "aae7ef79c0086c7e6e2817b51a4ab339",
+            "6b8c8ff8d2baeea3b29e9183b63145e2",
+            "ae85183c5075b27ecee4c08a40ce0e98",
+            "d2f00bdb731b135bdb1f0ca592c8e672",
+            "e600f5deca5bf11cbfd4f5aaae3ee66e",
+            "0071d7f47c87dda034a8933ddf94650b",
+            "29c7d7892b9b089fa5ba1f0446805a7a",
+            "39ab8f13d0f4735c8cf115e875c91382",
+            "9f8f29e673d7628ab3978045ce4c1cd0",
+            "23a3e0415fa783896a7354d8cbf2d09e",
+            "676881a23f673c14743e7eb077374a6c",
+            "c83dcf5c88af7d36fc15b436492b519b",
+            "f6d3340bb8f702545c967caad78070e7",
+            "2da18bea7d4c68d5d7647055ec9df8cd",
+            "9c2924b65bc998e4b340b6fe0621dc10",
+            "847e7ca80e9a6e26238d3e726a1ad756",
+            "b42694cd581cec8b9acdc46f8899038d",
+            "acd1cd8730363fd0fb6db608d25cc641",
+            "4294e7e11fc750812a9213c743bdb00b",
+            "38cfb6bf7a57bed65e27ee0b7bfa2313",
+            "d840b74525a3db1b604e40ae62590e7b",
+            "81d4bd76b1f97f8ea2fd2cc5ce8a21a3",
+            "1bb581a42f8593d7c71fb774f7a98c21",
+            "c47a98431370d18b6f0abada31e53d0d",
+            "0d3be192381501c64082ae48241822b4",
+            "5eba7c87db1f7ddd8ceb506357364557",
+            "7b4328190394a9aea1e9f500308d6f50",
+            "a4c47a3cddf8cc827e7fc82266c04335",
+            "e98d9a18b4681874a63af1c95631bb0d",
+            "7e8a81267336906aa4d8a44a66dc3a0e",
+            "9bd2d28f2c071466597cd518c3ac3048",
+            "92a47df57001880f0d88cc5fc7841ed9",
+            "e9127ad1328ff8fbabdcef2e256bd4cf",
+            "8c909478e14956249946dc427dae8e34",
+            "b35f22cfcde935f3e2118b1246e1cbd9",
+            "d188d20a6fea381bdd8d3005c491e76b",
+            "d472a5476015123374a4ee3737263b38",
+            "d8781bd1c41196f64bb51cbb2283f246",
+            "56f4b718e0886e594801d287b0d72310",
+            "35c29957b994c6e33ae4490ca884820c",
+            "5fdff845322fb8ec8744dca88bdee332",
+            "61957ad111a8612d48923304a9969af5",
+            "3477bef5dc474a9bf486f2ca98aa88f4",
+            "774398923133f6df612497886f244b5a",
+            "ae253bb109f552a87309f3c6bff4a830",
+            "2a7d325ab58700dbe3d0313c261fc132",
+            "b091aa0d687b319c1f8f328f93dc989c",
+            "6f902df6292c1e8cd090ef4ba8cf4b8b",
+            "038ae21ce65b6efda4277a926c199cb9",
+            "d0af7aff944fb2210bfa41e6f2c18620",
+            "0553034a70431f8abdd28541230d9ce4",
+            "430789876310005d054369cee85e40e9",
+            "6b3f0ac0168563acb6fde2b3fee01774",
+            "51b84f9709b99c1128b856d581d3019c",
+            "77b9f1fac55ab4bef4f33f1a0bee66b4",
+            "9d35ea644e1fa975e157178d102a07df",
+            "962ef57fd3446469f73f7b640acf3928",
+            "d15ec70f10827b666a19eefb0da64498",
+            "ded18f72d2e2288ec77e169006b927ce",
+            "05682e35e13c5406c9a674b9301eb8b5",
+            "c5c9abb4d31234b2effc3e9891e63c49",
+            "c2d56f041ca3d5142e235b464f153b6c"
+          ]
+        },
+        "validation": {
+          "documents": 14,
+          "sha256": "3ec1a5aab9663ae33192e2e76a2b6eb16e44584cdc555611c962a6cbd7b81364",
+          "document_hashes": [
+            "aeb8e92b78e7ed4b746f6619842de350",
+            "4d11194fbe6236189145e2308a52684a",
+            "791827e58fb9d79a3d923397e6497944",
+            "6e95a1cb819abc5f116ba209a1b44a07",
+            "c8c07ce3c682cc751a29d94b2c750701",
+            "5d3efe7b6d5c646ddb3a1d031e84ef4f",
+            "fabdb4391fc48c46de067b738f882e13",
+            "5ab2ea17a3b777632d158f801f64a95d",
+            "6062e8a3b410adbca6c30ca08107589a",
+            "ffe986a28aaa8ac9f0bc43ffc0e906c8",
+            "bb98a62b78f9e387d860c3bceca4b718",
+            "7d2bd63d2a5de862574094dc7f2056bc",
+            "5266e0006995aafe155f30cd137d8f27",
+            "ddddbde89b09650745d1ee3c8ebe8a53"
+          ]
+        }
+      }
+    },
+    {
+      "id": "wikipedia_ja",
+      "source": "wikimedia/wikipedia",
+      "name": "20231101.ja",
+      "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+      "weight_bytes": 0.19,
+      "bytes": {
+        "train": 262867,
+        "validation": 102574
+      },
+      "files": {
+        "train": {
+          "documents": 5,
+          "sha256": "5af283e7f7c8d30991ebd4e4917b7bf30abfbad27b68d157bafbd27453f51c17",
+          "document_hashes": [
+            "81252a3c6383b26e404de7e1cd99f09d",
+            "345a5e649590f8b21a03c8016273e23e",
+            "8b07509270e2b95fa7b8f31bb1501d8d",
+            "790dcb939da0e9b18874882883a318e7",
+            "7d297187d1c094d344b300a9efa0ddc6"
+          ]
+        },
+        "validation": {
+          "documents": 2,
+          "sha256": "92057eff40ca21fed7c408665672fe9ff0476abc1717466663ed343e08d70541",
+          "document_hashes": [
+            "067d60eb419d13f1ccd02942e10533e4",
+            "74b227909d7b9d5682b42aba7bed1281"
+          ]
+        }
+      }
+    },
+    {
+      "id": "aozora_modern",
+      "source": "globis-university/aozorabunko-clean",
+      "name": null,
+      "revision": "42a9c9c0f1d67e6a5554d9bea4201973dc9b049c",
+      "weight_bytes": 0.02,
+      "bytes": {
+        "train": 354944,
+        "validation": 43452
+      },
+      "files": {
+        "train": {
+          "documents": 11,
+          "sha256": "4721b82f37a7c5f244bb8d6235e8a31e4f47b6835b4e1c11a3a9427656cae4af",
+          "document_hashes": [
+            "0ed5d54df7f3e63b4892f92d8179f3b4",
+            "26a1dd4176190128ace77e029c8a82e7",
+            "33a1b180f5b941ca6345d84c7f7767ad",
+            "f64de0c52a8155137abf668e2848474e",
+            "2b96dc867b091d904e6e2498119fd596",
+            "d0edb6bfa7d303faadd99d3adfe45931",
+            "4f96eb43b1df9619b875c61c88d975ea",
+            "cfe5690a4a0ae26f2c61bee7e75ec7ee",
+            "23aacac41315baed6be0baeadb899833",
+            "e8921746cc48db8a72725a12234e1580",
+            "8feb2144e37a60ef25c5f922618a6cc3"
+          ]
+        },
+        "validation": {
+          "documents": 2,
+          "sha256": "cc5270cd2b3ffe4cb9638d0a163fda3ea83d531c9c4676eb232f003982d0024f",
+          "document_hashes": [
+            "7dea0b2a258b06f5d29da2d47ffba4fa",
+            "fab3364f67ffa112e90646fc7a06ddad"
+          ]
+        }
+      }
+    },
+    {
+      "id": "japan_law",
+      "source": "y2lan/japan-law",
+      "name": null,
+      "revision": "4faf88c5ce18c8ad5f195f540e2754b9004ff416",
+      "weight_bytes": 0.005,
+      "bytes": {
+        "train": 267509,
+        "validation": 39115
+      },
+      "files": {
+        "train": {
+          "documents": 19,
+          "sha256": "a9768970a2a8b7cbd8e309072a8b864b7eb17e60750eb1aec61dd3d4341201e3",
+          "document_hashes": [
+            "cb9d8289c6891c0d8c88f4eb8f1d2634",
+            "e3b0b1c7bb8c2593d76a60832bb930b2",
+            "e9888b592182608635a6ee0cfd64abbc",
+            "6558f727e3ede673a81f637e821b2b49",
+            "82f2b615bf38e6873e6c257aa5425297",
+            "ca8dde9fe2b403bf709a7f96c74ee4ec",
+            "ac0722c7e45fc2d1b267ded24583edbe",
+            "ae389e6ed441e72e20a1d844cc8e6ea5",
+            "1a7b4d4ba7821181938316b7cc9574e5",
+            "020ceb17b95a5d9deb63f97e07c0f15b",
+            "fb23f670a480db17f85614412c5a40ad",
+            "232acba093d02947f601aba77e97ec0e",
+            "0f376cfd9dc87506aca9cbc61f9cc4d7",
+            "60b918af564d1f92cf226adb23085aa9",
+            "39830d662cdd593d7479d5c3da43bc52",
+            "0e34e4ed5efe7bfea8eb3819caa16ee0",
+            "7cc1ce093e067236b03c08500daf7af2",
+            "f5f8c4921689af24f55f3eda74e0b170",
+            "a1746e2769a9cade26255953876626ed"
+          ]
+        },
+        "validation": {
+          "documents": 3,
+          "sha256": "271d107da144dec035f06b61c056e5ab56a149d2363ddded4efe9fa33a5acb27",
+          "document_hashes": [
+            "e13d9efec7c86bfcb362152564f382de",
+            "ca221a2104751bb7862ed7ca593a7d9c",
+            "a8b47c0d2908e030ceebfefb252e6dff"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fineweb_edu_en",
+      "source": "HuggingFaceFW/fineweb-edu",
+      "name": null,
+      "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+      "weight_bytes": 0.12,
+      "bytes": {
+        "train": 263423,
+        "validation": 40531
+      },
+      "files": {
+        "train": {
+          "documents": 61,
+          "sha256": "a6f872a5e030555407db38dc78d819117b4399bbed307dd2600a73965b158fc6",
+          "document_hashes": [
+            "33d2b59c4e67ff2ad4c528d8455419e7",
+            "dd96ed8d3681dbf0248ffaf974774158",
+            "383e66552d3291680d1a44b8f53b375d",
+            "0c7dff61b50496eaa875b2d8acabfbfb",
+            "2541c8f46ed0b1f062f26022e86ea039",
+            "63c817833b0f8ac6d5ea2bd994065acf",
+            "53b2a46a2fc134498902f1b93e8e212e",
+            "bb2e9f89dcb4e82ee56ff92223bb960f",
+            "4f3765812433b79cb1ec0e4218dce05a",
+            "2a634ca3568becadfd73859c7890a2cc",
+            "afaad7241ea0058f807608081b897104",
+            "0bf1f79fa3d370ce428aa87f3652dd26",
+            "a32351fddf8718b4c8a5ddc6fa843a8f",
+            "fbf32b7209cd33cbc84351dc5d307280",
+            "2654aae09d86914c32bb960ee51b3c84",
+            "4c6b45588877f36d12d02896e14c016d",
+            "d2848943cf46409aba47a9a9004c702d",
+            "0ac1d1dabbebe7a13ddc18e8ac4295bf",
+            "6513463689fe56b52a23cc8c4b25a1d6",
+            "df4558f645b543086ef334bb60b61490",
+            "251c240419d72d841b543b2bee500d94",
+            "1045a08a6b329d94a2e5b1e2a084fc93",
+            "fc1130d8a78f8242fab253d1109f2365",
+            "e0d5b54ed1a10331ca6608b9665b3569",
+            "97d004b04841a2fd08f25333468d84ba",
+            "f9e9514b8c2e5d2271b3306693ee1016",
+            "3a8eec2c12b1f70160acf884b89dbb23",
+            "9631a1ee84c1fdbc8ab6a8b263dbbb97",
+            "c84a6b06b8146395a8ff987e725b0f78",
+            "d30bcfd9a54e32da55046f66c553400d",
+            "66cda57dadc268f35bce322eaa562780",
+            "b87995cbfdb6e18b47f887364490d875",
+            "8e9355e6b6e3a8f005c29a8ac51cc8de",
+            "34669f0b9175c228a8a8b18a462aeaaf",
+            "787d96ad7984a78d2d6f4721ad4d7327",
+            "a99e7545dcc37331303eb44d86dadc88",
+            "386735daf82081b251856e3e33135952",
+            "2689100b32b69eb4936f854a8b33fa1e",
+            "c979967303babcf2f4f51f17d857fc70",
+            "93a301686e20070c91ce86e2f0c06a18",
+            "ec9d0d7d237453a3789fb20a85449fdd",
+            "34a10232680849d7a07cf35cfd6dbde4",
+            "9e0db8254397173c135ca8ae4491bf71",
+            "7d9c572a5da52f094aa21b1b8b17e7c7",
+            "175d5e750c938b411e4d3b07b9e6c730",
+            "9b75ed0df4104c1ded87ed1dad9334e9",
+            "61a412abb88133129344371aa0766ef4",
+            "638228219d2b94922d303cd34e1cc98d",
+            "a6184bc1e7e578bab4aa474f76558cc4",
+            "180171360bffdd80eac67a8623455433",
+            "7e3af6198cdf9126149a6a88a20dae4f",
+            "c81a20aaacfb2bce62d0106a653ce3c3",
+            "594fc261cb562441125195a0c8fc3139",
+            "c73b66f566aec869b2278b2b30f371e4",
+            "c88c01ffc450b519125b888f1f779b48",
+            "9969239d0e7e41412de319386577ab63",
+            "01e97a45fcd95b75f9b0ae13afe1a587",
+            "e07acf01f6aa8817cef748d6a24bdaee",
+            "7b89e698aa298b67d4676f9eca892556",
+            "4615f63594ba87a33eb62d1a282b85df",
+            "a77a3bc873d3234cc5f90ab05f1cf7e5"
+          ]
+        },
+        "validation": {
+          "documents": 8,
+          "sha256": "688779b573c9078f211249b6b86022a0cac07689e1bdb572515e87c7b482d216",
+          "document_hashes": [
+            "505b8d8145c952ad51d63abb519e8d70",
+            "230d6be5adf5223bf56428eeb9872dc8",
+            "23d7f5bfecfbe03e7f67370d958db7a2",
+            "10c1a02fa959cb2a246562e4275a79c0",
+            "b5af98f9c35bb7d1589dca39c1481f64",
+            "50810c34fb6188d9bd0d8d1cdfee224f",
+            "fd64d8035ac30a8107b79e4de193216a",
+            "f89db7e7d9f9baad84c65c42e17d7872"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fineweb_en",
+      "source": "HuggingFaceFW/fineweb",
+      "name": null,
+      "revision": "9bb295ddab0e05d785b879661af7260fed5140fc",
+      "weight_bytes": 0.05,
+      "bytes": {
+        "train": 263923,
+        "validation": 51385
+      },
+      "files": {
+        "train": {
+          "documents": 107,
+          "sha256": "9a336ab49a6365e28c0807337c3029612ea53bd63ee57bb704796d161fd0ad8c",
+          "document_hashes": [
+            "e74db526a4860aa85570505ff9e54bf5",
+            "673327d9fb15cf0a109b656177589b96",
+            "bccbddf35284c682c0f36d42a470ebab",
+            "a506fc048050fb6478c93a4159c6ddca",
+            "42df7a87c8a7e2af0568dc8d30a7be89",
+            "b4e1725278a4f812b8d65429bd522b6f",
+            "15f8840b2bafb30aa38bf530e5060f16",
+            "2a0a071038de3a200c58e0884f63401d",
+            "19ee9ea34e5c43454cd6e68a287fbe55",
+            "4ba2fdfb7f0bb6a92f17252d034d12fb",
+            "c419d36d9c234554e665533ed3a18312",
+            "5cba1a0f913a2cf45f80267229ccdb96",
+            "a0cbd3b16ccb31881077c5b413c48e61",
+            "cf50df66de9d3854f65012d52f4a0b43",
+            "391ce204da332d95c847bc6f2b77a59e",
+            "50cfa4b9c7b0896920c4b61ebd1966fe",
+            "d270b89a853f22dc4e087bbab2dcb23d",
+            "1a719e2796e69f38bfd37c8ceef333ef",
+            "5b7dd91f7189e083e8f3d3c9bb1f84be",
+            "e4cc9b1c1de2db5526bda05dc5dac979",
+            "26dcb2cdd21179eb465ebf6f3366a821",
+            "0fc2a32d24b35b19bf0aa834b0084f73",
+            "948acaeccc5a83d7aa405bdb6879a95b",
+            "5de54e0d9700b1e5a6bff294d5079044",
+            "95273e107061a394ca106663bd6a906e",
+            "6554837a68186cb4a2e3f2c59cee5a94",
+            "c3ab34d69f6644fcfdba1882fb57706c",
+            "e75706a1c3d8334a1a735c9022def3c9",
+            "c7490842b3dce843c482d8214621ad1f",
+            "4dfd2a7084095658a80ee1e28c1bf491",
+            "6fd99ac57a685137943ac1eb4192d6d2",
+            "4979108875f5668531556c727a9b3152",
+            "59074b2fb78340628a6b0c06c13d1755",
+            "bb937c6e0f7dd76830f2e8c13b3cd8cf",
+            "e08358a4da8d84f7a80ba2f622d49bd5",
+            "e444ec592da8cd3e9366db68458f6ab8",
+            "b7a6181e00d64c3a82eec14fe756fbc2",
+            "1de57a1f7bf2d870dc054aa42f818447",
+            "e15f0390aef5bac5cb8a33804c770d0b",
+            "b4e44ccd096fa59dba569ab888f47879",
+            "4510b796edad97d9ba16e0c1f451e011",
+            "defabfdc3d598272b7e7e08c06400a0b",
+            "1f0bbc239293df0be4bccd1c081f98a0",
+            "bab0eaee6b9f4d1c207cc395f1adb57b",
+            "3d4d1fe46240b45eae21a43898bc4733",
+            "7294b4795eed24969a6ea959c707319c",
+            "ce4f678f6ed7f0197ad69e562b94345d",
+            "85800c7f983a4d59896bc08f6aaa96c1",
+            "c883ec0339e039758d49df4bfeb94280",
+            "bf41f8088e9504b85c6139f91dfffc3f",
+            "57dafd350f95bbbeb25fad873248805c",
+            "9fd894217bec741957aaadd05ef3813e",
+            "457405b56051879e453069529726fef9",
+            "fab7be7ac0f74677707c69177d8d0de1",
+            "83d8388acf1b453feab01c575811aa91",
+            "257a02aab78e03aa43a660c849b3e8d3",
+            "9d0babf4a3a49b5d9edd6e9c016f4ab7",
+            "e6092b3380f95a6920a4f5e57b4712ff",
+            "0ac368d0effa7b003aea99f8dccf613f",
+            "9e4997d9be099b3984c6c2fb08929176",
+            "4907001902c0bb4e350ebc5936f6100f",
+            "63841589a4326f3f71ec16ccf700a845",
+            "256734723b1b042c0ffb34f407e1c3d3",
+            "1bbe837e2fb4501f0a7d9e67858e3dc5",
+            "4b609ec5bf5b494014429d1e3c11a38a",
+            "18b396e3b2a4bf6c196d9a9ce2d66362",
+            "e2843ffe62cc801351608246facd2890",
+            "fd3161d160783381d8fddf9e9e030506",
+            "54b3bee34f06246f917718d88cfaa99f",
+            "7ee1fc13d5901e3e3688f56f627c5110",
+            "2cf7da64b37446962887e5948e0be971",
+            "5c494edcb983c2db669a6149deff3483",
+            "4dfc974f147d1e36fd4ef7c64106d10e",
+            "4365c71e0db6d688e8ab8e13a1d9aa51",
+            "96d33b21eb9272d1e8a99a007315962d",
+            "5a69b60c8342f62362d4febc07a978e6",
+            "8986adc881765630685bb06adeaa4cd6",
+            "8de487d6f453d42036c12b65d836b82c",
+            "8fa0b81e5cc9a1adb65dca1c22d3de0a",
+            "0bd605d3671fc25a55700ae71e16c8e3",
+            "55b2e28f5d75b2052e6bbd7236c4f6c4",
+            "ad620380e80df0bd2362872395bf092c",
+            "a84e7fb17bba824e9cb58649ec622a06",
+            "08128bf7f5ca141fa0b9797b7c7b4c81",
+            "f48876764f283f48259e781fe667e7ab",
+            "8e78735fcd00e1754a0090e1464236cf",
+            "07404fb034e51a9adb50c3614a2d847b",
+            "6d0c77a0774fafe1a1132611c7602ab8",
+            "e6027536e63d426aa84e102b5fba1b17",
+            "56d0ad22fa2798d0c458b7e1cb81c599",
+            "e10220bf3c04e27e89ccb3a9838ce425",
+            "c3734b8e3864fb03b9baf53561718465",
+            "2d217c8d5b9f5ecdbf815decf584ec2b",
+            "75c1c90c9d0ef5d0f7937880e3881622",
+            "f4247aef08a61d3a4910fb91e12a83cb",
+            "e03696160f5fe7c52bfff2fc602eafe9",
+            "bb8ff0a990a5780ab2ac5afa28934f82",
+            "d90e072b192963cd2af7058b40463818",
+            "8adaa2900fb0c7c70d66eafa1551dd2e",
+            "822cf6fb58646c26b6570dd25ab9da12",
+            "cd81ed5bac8979ed7f687557f9af0170",
+            "d8aec569e2005cbd8a3c8740572fc32c",
+            "67b8cc4ae974b21329536f388d076d42",
+            "16dff400f3e8d32cc82f075faa9f8762",
+            "988ae776f0fc8bb346bde22d3f5f42f7",
+            "b01fcb1c4dc5e6f457fdae3b9bede09e",
+            "fc993bc1e9bcfda5b40aac1ec21cc503"
+          ]
+        },
+        "validation": {
+          "documents": 8,
+          "sha256": "396d151cf8eb156854e27d91f34c53a457197be1846c2bfae358590cb27c5b74",
+          "document_hashes": [
+            "a6ab40cda16b087f41a850662487332e",
+            "b01b9d8340774eeb5fc5978cd8cbd412",
+            "c35d3366f309eca4b0f7678fe693562c",
+            "10a31e8a2e708fab93dae5d6a4353c5b",
+            "2a2412f528ac215b79cd4fb1485106b5",
+            "e2227c77858d61da5aba16db95b69d47",
+            "81443b81fbd6f11eae4c0368c91afc58",
+            "48dcaa2e0a03948d7a1932615ac99ebc"
+          ]
+        }
+      }
+    },
+    {
+      "id": "finemath_4plus",
+      "source": "HuggingFaceTB/finemath",
+      "name": "finemath-4plus",
+      "revision": "e92b25a616738fe95dc186b64dfb19f9c8525594",
+      "weight_bytes": 0.06,
+      "bytes": {
+        "train": 264928,
+        "validation": 33369
+      },
+      "files": {
+        "train": {
+          "documents": 55,
+          "sha256": "0429608dc60eb7fea800657ddabc9bc7029ad559792072ea5bfa121b862fe557",
+          "document_hashes": [
+            "7081739f0eefc59af90ff3ec3ba9c33e",
+            "3fa56beadabeef051f0c1d430b920803",
+            "9fde10ca07ace7167612eda06744abd6",
+            "dcb35f0faff45fed930e2c6b6edefbb1",
+            "039ca54fe49918973df678f511028833",
+            "06c19ff15c8a81c419f922300f60e33f",
+            "2287ffb18c9fd9e734eadf4aeb1d0688",
+            "b4faed706fd8941b67f6fdb1ee04cdec",
+            "9ef0b3f3fbdd956fb6dfc4c1ebaaa871",
+            "7ac8064430ef966f4ff2839edff7617d",
+            "744b68e2c13545eab06092e8b05df5a2",
+            "de379d1eca0b6f56dbb9358056687c41",
+            "2d7b3ed0e0dc80085e3eb69d396a0d34",
+            "26af4553c321467f7ca9b131d5be4491",
+            "edd6680f60aa342f3778f125a6c94860",
+            "66788f187e04366a744f9e6532e45f6e",
+            "b491304931e8470aa319895a1e6ea1ad",
+            "fcea62e990d0fa2f88d4a16993b150e4",
+            "33df7ca3ee18d11c7a42092951774ae2",
+            "8aeb7a84c7f046018e34abac2208aa56",
+            "4856eca7ef064f4394c0417669c0efff",
+            "bd13a8458207356570e31e60decdaaa0",
+            "6e307768657c85b9a6b536ffc056b14a",
+            "305e65c8fe4ec899869f22c127394870",
+            "b2665c6db78786e47addf43cc3f52707",
+            "8899a78efdf122b2cef32cdf70984dfe",
+            "8c45b31c34cb2011db13b3a1c105b83b",
+            "5695000785ce512c636c7c5e5ecc122e",
+            "6c2f8d3445c346bf6073b8e7ebfc326b",
+            "b6d3b50b1af6031f97d17fa2d05eb21a",
+            "3028f9952a379925962a25918d39112a",
+            "c8f90f539958e5ed738d076d93cdf4ba",
+            "f00fa57263a38a6ae79b21258a23f354",
+            "4b344e84fb2f46df3b4a7514d7d0993c",
+            "d750981f27467f1b8c2a03337043db90",
+            "edb8b8bc4e5fab6e78b646b8944cddc6",
+            "a5bdea9127e4bd4a60ef4264d415d2af",
+            "da4d40ee9d42fb9d9ac22f31b2340a41",
+            "2a37b72847013ffe4435c48ecaebd177",
+            "fb56e8ee9aa7ce63ed1b78de244b6ce7",
+            "b406c445f24c17d9b96abcdabcf6bc56",
+            "f353015644fbcede5693359d3d592413",
+            "d63b510f67113a4da767df323e523e80",
+            "2592ef9f159193bd8bbcda4030d13250",
+            "3a7cf6a30e7268d3c34e3151cb9ed497",
+            "6e65d666f09aea9143d6d6a865e7feb4",
+            "37d907503ef981423f85e7ded0759a75",
+            "c355ceb6504ff046f5892480fcbadae8",
+            "ec8f7e06b8a13ffc4912b7ff0b90896d",
+            "e2d55439d4146357b17d2c6d731efad7",
+            "7bdf416ddc61d1b6e9ba71c503475c65",
+            "870a0de82794a23c191842bc20705608",
+            "093dd93385d44d1b858b26c909f306f1",
+            "964b6c94e6fe8e58aa69ec24f2ed672f",
+            "aeda255298bfa72757a4659e32025e57"
+          ]
+        },
+        "validation": {
+          "documents": 9,
+          "sha256": "ac72ca5ad904e0c71dc1ef6295b8abe1f9a2feb2350451b395c73a1156fb26bb",
+          "document_hashes": [
+            "ce57810d4f1b2f293b6978868130e718",
+            "2922653753d761be462bd309e0b11f2b",
+            "107f054712491d7ec44c7fbada5f0008",
+            "2d854de96f471a6e77cccfeb2f1ce038",
+            "358442d4c2a3eee6b681de741ffddc99",
+            "5e76a8f97856221b62bb74f48cfff803",
+            "1d8dfbd1f3ded378a802f1d856213518",
+            "f9ab58e9b6e5b93722a7e1713c0afef2",
+            "ad87faf246d80dd5b2dfe834401c30e7"
+          ]
+        }
+      }
+    },
+    {
+      "id": "opc_code_web",
+      "source": "OpenCoder-LLM/opc-fineweb-code-corpus",
+      "name": null,
+      "revision": "9e8e48e666c226294d6f9e6c2e13f2c84c1c06f3",
+      "weight_bytes": 0.09,
+      "bytes": {
+        "train": 262478,
+        "validation": 42418
+      },
+      "files": {
+        "train": {
+          "documents": 112,
+          "sha256": "02b9eca180e56d8271748629822624d0e207ef28a05e9d82e758d853f936c7f0",
+          "document_hashes": [
+            "e7b8101dbfe1e4f9e0ab10589dd2d9be",
+            "f8e65dc8feae1a4a705fd5d050bb90ec",
+            "7a233a74270e0961ec196b2075f6753c",
+            "3f52b9d7365878b8651241aef439508f",
+            "66528219005d35a2d193a5b13bd0dd69",
+            "abd49ef025829fdc86ea3f21afcb4b92",
+            "783317b8d09fce91842e452085bb4c39",
+            "142c96b11cf755bda54360a62deecd4a",
+            "67b5b60db53e916e867ab8c764c38082",
+            "4406d26f50e73da6255662772d67c4bd",
+            "ee5016e1839ffe2da4ace162131a09ef",
+            "fb3e3d563f04748615a4b1422dedd820",
+            "e223fb1545178a461e3acdf121522e5e",
+            "ffcdb5f28385f1e37d090925f3049d8c",
+            "77077cba7a369b98755376d9cf65af2f",
+            "0a9fea9383384b1a4eb107679429e522",
+            "4dd302efaab6166e60432bf73ce6fda9",
+            "d9da1a1af7f84a7bd41fc9dd70cf9a55",
+            "09b0cb9eac07a1de28daefd0a3828563",
+            "7341d13a580cc3aad1bd68f5b3f71442",
+            "7f630a77fece0ed19a2d97d761f70e06",
+            "ab537017ce3b0354638a77df1772b208",
+            "d70f5302cc599aa05da77164b07bc19e",
+            "b2717c24ca29b64b1d5778ed89e354ae",
+            "7b6fcd0c16252606c871f05d7d180914",
+            "a90a56c692c0df81a6eccf7d9b97c1fe",
+            "195b283e05573239e9bc78732b380735",
+            "9a2c2931be220c75ea76853374ebdc10",
+            "6984c5ecb32fecb6c73ce9b060e5289f",
+            "4adcd702d60823457b2e16c0f0e09e12",
+            "8146ab88b886bd5c0eaafe1b7aa76cfa",
+            "1c9e223919f496f02b8fa3d6709ffadb",
+            "91d197ca0444924203ac5b118adc2f17",
+            "abacccfa0122d31ac67d97e2fa531b50",
+            "4ec5cbba261be6c2ddaa5f33d4449c65",
+            "13d4038a43301887eaba5975d6ebccaa",
+            "4abb13a2231c85dc863c58fc5de690fd",
+            "e644bed62c74bb31d7325cffdb9254f4",
+            "c7f893aa5f438def402aac23d4f6d373",
+            "b156e5ea207c2a3980c6cf8e7abbdae8",
+            "0a4e78b500aa86d32352b2f0529bccd0",
+            "49b1d1a649b0e88e2cbc845948d34512",
+            "8a8d1acbe9dc08bb835c3386477c0c6b",
+            "6d8119ba9bb759e88bef34f50b9a4867",
+            "2777105183a0bf772219ac414443167a",
+            "be6a6c5d5bab008524066db4dd116d9c",
+            "db1901669564f99773d09c372bec842d",
+            "34b2541a6c11d47543539631942f7d5e",
+            "94bc90497fcaa7982d8c09ac3bdb97cf",
+            "435c8670fa615499a1489d0fa5c884f9",
+            "701d01b18c30f0f2531586b3e8cb3a6b",
+            "42f0f1c29b3130bbbdffdf92ba518db7",
+            "5de10275b25f00ceb6a8b47bd5067392",
+            "17be53206c5eca75cb9a218ac7343a51",
+            "0c3de39abcec5dce982a507fd21ecd9e",
+            "ef606835adb062fa2cf2960ad4c23b6e",
+            "b94f0ffc71aabada209b4c469e352610",
+            "6883451debbfc7e09609355c6496ad28",
+            "45e06f3e39f82fd9c6a5d198e2591b81",
+            "1360052c0cafea4f295ef7da32f64fa1",
+            "13a0d79d406d2bafca201c0c8a15a710",
+            "02da8e7f520641d9cf8ddfce35b0424c",
+            "9c1319cabb7a833571109cde79e9cddf",
+            "545276953329f5d6b078ef9a5fe19019",
+            "fd86735294c959f7293a34c6d07f0b31",
+            "fc5ccbc9286947250c1a39e845481554",
+            "02cbbe36292e92749bfff93f11b74d8d",
+            "5559fcbc3c88caeb05f840cebb097f9b",
+            "7a0e5abce2ecdd85acfd99da0606c05c",
+            "db4ac3494b2644df07fa77e39ebe152f",
+            "e37ba078da10c495731712865a101b6d",
+            "a4eae0eb3cbfcd6f2f3de0307960ca3b",
+            "dc2ad3ec1917e38960e93280dab2c2e5",
+            "5687e69d993241b12e4110e8c3126620",
+            "9deb2d5fe50fba60cfb6f127b3d5ee46",
+            "b6aec54674cac6a702c4bec5eaf6684f",
+            "f06321eb5558cd137d21ab72d57d0215",
+            "fb33229334c724afc430c8ebc19b0347",
+            "ac7f916f14ec467cec9eff0da7876930",
+            "0a24e2c5dfb893854dd1ba4c5b948db6",
+            "bb03bdb8a3d71de8fac7fa1240aee427",
+            "28950b6fc1f8e62543096201345ec4ff",
+            "cc50f037f6148bf22a110586ae2b4147",
+            "718c8d836d78fdad6d2525e477bf4e66",
+            "5a8cce1da0eaacb8b132a353c3fd2133",
+            "d927e9f06ffa1e02fa58c9c9c3df17c9",
+            "034b8276747c97187001278e015ef87d",
+            "b95ab65a344e33b2aa93373bd945eb76",
+            "223469d27730364bf7dfacbfe3d04479",
+            "007586363e9549a8b3b162c78181faa6",
+            "93d77d9f703865c97adbf474c844cd74",
+            "e387e998a5b06b63b837e2eac2f31ef2",
+            "fb1f5dab2341db648e023c179aeb5c3f",
+            "345931076c48397308c86a27de9323a6",
+            "1421328418ce2984bddb02f998e58fa3",
+            "14e6071ea14de2639482464650364b6e",
+            "d90d7a55639f4b7e5ac4293c0dc4d24d",
+            "765988a0af899f56f094ad5722be6001",
+            "a20396a43a815b902574a408dad75cb9",
+            "5557b1a5add09160742e2a4d26d24007",
+            "34015a53e04c0bc9b82ffdf39904c463",
+            "4a6ff8079331a67fbfbbb72595e7c7e3",
+            "ef313a7db27ee685ad98c07d3ff92b70",
+            "3a8e0fb64dda2cc61dab679be9ff41ce",
+            "56b1c6315d9f30d3fe8c9a791fab61c1",
+            "36ae8fe6eeb7499e630bf8d7ea7e8090",
+            "5c4e9184dee62050bc1b6a55a00af029",
+            "6592f8c0bcf8a43291c8779cffe8a54c",
+            "464d1a145005082d7c15b38c96bccc47",
+            "9f99d44316b0cc0817d1ec2f4f3c4cba",
+            "a5d551f4d2c6785b05fbb4eac60afc9f",
+            "6e9055a9fbe26ebb2be2eaf0ecb9689d"
+          ]
+        },
+        "validation": {
+          "documents": 12,
+          "sha256": "c72fd92045a0ab93bb1f1f17ff427da319b089fa219d5c8aaff63453cf7a37fd",
+          "document_hashes": [
+            "d720e30f4063aa7016959358a6883782",
+            "c7bcc8cef675c8dce01891fe807753e2",
+            "2ad9cddf5256cb58d04deb4e549e1b3c",
+            "07018bfd20a36c6fe38f79a11a1a90d0",
+            "d71ddf5a987c780715b3c9ab1fed504c",
+            "50d5a9bea99e20014f67bbfeaf380156",
+            "2b66f584303f6d1dcbc436766bba23da",
+            "2e2a8bd316d8a20089a325ed559f4eb3",
+            "0097c7bf2a35490bf8c394e7abace89a",
+            "d042882b3d4d5b6dc17e30a5bd87fc0d",
+            "1fdc8e223627d3ffe399bff161022fbe",
+            "6ab15e7e216760c084dd7092e88213a2"
+          ]
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "run": "baseline_83m",
+      "status": "trained",
+      "step": 100,
+      "parameters": 82993920,
+      "initial_logged_loss": 5.150162,
+      "final_loss": 3.102836,
+      "validation_bpb": 4.620507294839211,
+      "domain_bpb": {
+        "fineweb2_ja_raw_byte_bpb": 4.547004002266632,
+        "fineweb2_ja_objective_bpb": 4.550796947088097,
+        "fineweb2_ja_raw_context_0_127_bpb": 4.795020152708271,
+        "fineweb2_ja_raw_context_128_511_bpb": 4.737075371227259,
+        "fineweb2_ja_raw_context_512_plus_bpb": 4.206682952692111,
+        "fineweb2_ja_bpb": 4.547004002266632,
+        "wikipedia_ja_raw_byte_bpb": 5.009603610954682,
+        "wikipedia_ja_objective_bpb": 5.009603610954682,
+        "wikipedia_ja_raw_context_0_127_bpb": 5.027912969956861,
+        "wikipedia_ja_raw_context_128_511_bpb": 5.035886486943713,
+        "wikipedia_ja_raw_context_512_plus_bpb": 4.98531424319935,
+        "wikipedia_ja_bpb": 5.009603610954682,
+        "aozora_modern_raw_byte_bpb": 3.38753591068666,
+        "aozora_modern_objective_bpb": 3.38753591068666,
+        "aozora_modern_raw_context_0_127_bpb": 3.3882065570336994,
+        "aozora_modern_raw_context_128_511_bpb": 3.3489119896283404,
+        "aozora_modern_raw_context_512_plus_bpb": 3.4163360394088205,
+        "aozora_modern_bpb": 3.38753591068666,
+        "japan_law_raw_byte_bpb": 4.954946320631925,
+        "japan_law_objective_bpb": 4.954946320631925,
+        "japan_law_raw_context_0_127_bpb": 5.041838749162525,
+        "japan_law_raw_context_128_511_bpb": 5.040631373625918,
+        "japan_law_raw_context_512_plus_bpb": 4.868959552740768,
+        "japan_law_bpb": 4.954946320631925,
+        "fineweb_edu_en_raw_byte_bpb": 4.434243976260218,
+        "fineweb_edu_en_objective_bpb": 4.435867510589836,
+        "fineweb_edu_en_raw_context_0_127_bpb": 4.415364789005478,
+        "fineweb_edu_en_raw_context_128_511_bpb": 4.410758214832548,
+        "fineweb_edu_en_raw_context_512_plus_bpb": 4.4593061425176845,
+        "fineweb_edu_en_bpb": 4.434243976260218,
+        "fineweb_en_raw_byte_bpb": 4.556706778729791,
+        "fineweb_en_objective_bpb": 4.561490173616889,
+        "fineweb_en_raw_context_0_127_bpb": 4.570894303820886,
+        "fineweb_en_raw_context_128_511_bpb": 4.526301493373446,
+        "fineweb_en_raw_context_512_plus_bpb": 4.595994575164021,
+        "fineweb_en_bpb": 4.556706778729791,
+        "finemath_4plus_raw_byte_bpb": 5.412211380914027,
+        "finemath_4plus_objective_bpb": 5.41359686947553,
+        "finemath_4plus_raw_context_0_127_bpb": 5.440739131547885,
+        "finemath_4plus_raw_context_128_511_bpb": 4.799903817560227,
+        "finemath_4plus_raw_context_512_plus_bpb": 5.874071103226338,
+        "finemath_4plus_bpb": 5.412211380914027,
+        "opc_code_web_raw_byte_bpb": 4.661957004414087,
+        "opc_code_web_objective_bpb": 4.663526307363815,
+        "opc_code_web_raw_context_0_127_bpb": 4.653763509126265,
+        "opc_code_web_raw_context_128_511_bpb": 4.674693342505003,
+        "opc_code_web_raw_context_512_plus_bpb": 4.651365675651286,
+        "opc_code_web_bpb": 4.661957004414087
+      },
+      "consumed_input_bytes": 102400,
+      "valid_raw_target_bytes_logged": 102342,
+      "median_steady_valid_bytes_s": 20311.6341796875,
+      "peak_allocated_gib": 1.4080867767333984,
+      "peak_reserved_gib": 1.431640625,
+      "finite_gradients": true,
+      "update_steps_observed": 99,
+      "dense_equivalent_linear_training_flops": 50856984576000,
+      "frozen_entropy_linear_forward_flops_approx": 0,
+      "flops_note": "Linear GEMMs only at padded axes; excludes attention products, quantization, optimizer, packer, and entropy lookback/re-scoring. Not hardware integer operation counts.",
+      "throughput_note": "Includes diagnostic gradient/update hooks; some steady intervals include checkpoint/validation overhead. Not optimized production throughput.",
+      "checkpoint": "logs\\windows_native_20261204\\pilots\\baseline_83m\\step_0000000100",
+      "attention_training_flops_upper_estimate": 4351485542400,
+      "model_training_flops_estimate": 55208470118400,
+      "model_flops_estimate_note": "Dense-equivalent linear + causal-window QK/PV forward/backward; ignores document resets, elementwise/norm/loss/embedding ops, optimizer and packing. Not measured hardware FLOPs.",
+      "elapsed_seconds": 62.427069902420044,
+      "source_consumption": {
+        "source_names": [
+          "fineweb2_ja",
+          "wikipedia_ja",
+          "aozora_modern",
+          "japan_law",
+          "fineweb_edu_en",
+          "fineweb_en",
+          "finemath_4plus",
+          "opc_code_web"
+        ],
+        "target_byte_probs": [
+          0.465,
+          0.19,
+          0.02,
+          0.005,
+          0.12,
+          0.05,
+          0.06,
+          0.09
+        ],
+        "emitted_source_bytes": [
+          47087,
+          19455,
+          2048,
+          1024,
+          12283,
+          5119,
+          6144,
+          9211
+        ],
+        "emitted_source_docs": [
+          18,
+          2,
+          1,
+          1,
+          6,
+          2,
+          1,
+          6
+        ],
+        "source_epochs": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "eval_excluded_docs": {}
+      },
+      "loss_curve": [
+        {
+          "step": 10,
+          "loss": 5.150162,
+          "lr": 0.0004
+        },
+        {
+          "step": 20,
+          "loss": 4.355988,
+          "lr": 0.0004
+        },
+        {
+          "step": 30,
+          "loss": 3.518359,
+          "lr": 0.0004
+        },
+        {
+          "step": 40,
+          "loss": 2.878281,
+          "lr": 0.0004
+        },
+        {
+          "step": 50,
+          "loss": 3.211815,
+          "lr": 0.0004
+        },
+        {
+          "step": 60,
+          "loss": 3.481511,
+          "lr": 0.0004
+        },
+        {
+          "step": 70,
+          "loss": 3.284492,
+          "lr": 0.0004
+        },
+        {
+          "step": 80,
+          "loss": 2.667164,
+          "lr": 0.0004
+        },
+        {
+          "step": 90,
+          "loss": 2.844818,
+          "lr": 0.00012281414177487337
+        },
+        {
+          "step": 100,
+          "loss": 3.102836,
+          "lr": 8.000000000000001e-06
+        }
+      ],
+      "validation_curve": [
+        {
+          "step": 50,
+          "bpb": 4.95348639792641,
+          "domains": {
+            "fineweb2_ja": 4.941924058839093,
+            "wikipedia_ja": 5.565778735536545,
+            "aozora_modern": 3.9905316781307403,
+            "japan_law": 5.495601214851976,
+            "fineweb_edu_en": 4.580326684480956,
+            "fineweb_en": 4.690305208253623,
+            "finemath_4plus": 5.5770564106573035,
+            "opc_code_web": 4.786010877490955
+          }
+        },
+        {
+          "step": 100,
+          "bpb": 4.620507294839211,
+          "domains": {
+            "fineweb2_ja": 4.547004002266632,
+            "wikipedia_ja": 5.009603610954682,
+            "aozora_modern": 3.38753591068666,
+            "japan_law": 4.954946320631925,
+            "fineweb_edu_en": 4.434243976260218,
+            "fineweb_en": 4.556706778729791,
+            "finemath_4plus": 5.412211380914027,
+            "opc_code_web": 4.661957004414087
+          }
+        }
+      ],
+      "restored_minus_saved_bpb": 1.8217558452882088e-05,
+      "hellaswag_16_accuracy": 0.25,
+      "generated_text": "ltta ea soe rhastuam dn pe efli td ie rst ae eaea t tecrotnoa ei",
+      "manifest": {
+        "command": [
+          "scripts/run_research_pilot.py",
+          "run",
+          "--config",
+          "logs/windows_native_20261204/pilots/baseline_83m.yaml"
+        ],
+        "config": "D:\\develop\\arbor-llm\\logs\\windows_native_20261204\\pilots\\baseline_83m.yaml",
+        "resume": null,
+        "git_sha": "2a1b31d0e376026fa8d67c2975d71f537ce79cee",
+        "torch": "2.14.0+cu130",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "started": 1796381302.3815074,
+        "script_sha256": "70ef1bfa95322fdb014a5556f88080b9ed0c3883d05a19e383d322c6af4efbd0",
+        "config_sha256": "e8ea156a8548a5c85d343eb286b9471df981422ab68223577435ed24a02a67ee",
+        "python_prefix": "D:\\develop\\arbor-llm\\.venv-cuda",
+        "python_base_prefix": "C:\\Users\\hikar\\AppData\\Local\\Programs\\Python\\Python313",
+        "source_sha256": {
+          "src\\train\\train.py": "08df4a3d901a54b04bab3e5f085d0e30fbce8a894cc72d7552be2601c56a422d",
+          "src\\model\\arbor.py": "f703c9c135b17b6510a8eb74bead9581cf332a6255d82d0afbf6d07efabaf9ae",
+          "src\\train\\optim.py": "5743942ceea793bc9f0dd78d6c4f19686b06a162cd726ebd359f737a20a52212",
+          "src\\data\\byte_dataset.py": "ab2d8a9b709671d92c6c46dc66a1e910766eafe3f51f48087509b49b44357a6f"
+        },
+        "exit_code": 0,
+        "elapsed_seconds": 62.427069902420044
+      },
+      "model_sha256": "aa8f11823f0e05a7c50c0b5795e42748f8ab170bde3bf8e283bae14b433972a5"
+    },
+    {
+      "run": "large_55m",
+      "status": "trained",
+      "step": 100,
+      "parameters": 55462656,
+      "initial_logged_loss": 4.745731,
+      "final_loss": 2.845258,
+      "validation_bpb": 4.426860305182828,
+      "domain_bpb": {
+        "fineweb2_ja_raw_byte_bpb": 4.095571927386233,
+        "fineweb2_ja_objective_bpb": 4.099444913273632,
+        "fineweb2_ja_raw_context_0_127_bpb": 4.313676754683139,
+        "fineweb2_ja_raw_context_128_511_bpb": 4.282106751459777,
+        "fineweb2_ja_raw_context_512_plus_bpb": 3.773928859511113,
+        "fineweb2_ja_bpb": 4.095571927386233,
+        "wikipedia_ja_raw_byte_bpb": 4.5687475832992295,
+        "wikipedia_ja_objective_bpb": 4.5687475832992295,
+        "wikipedia_ja_raw_context_0_127_bpb": 4.655612322623041,
+        "wikipedia_ja_raw_context_128_511_bpb": 4.582596285613531,
+        "wikipedia_ja_raw_context_512_plus_bpb": 4.536644957723876,
+        "wikipedia_ja_bpb": 4.5687475832992295,
+        "aozora_modern_raw_byte_bpb": 3.11947652778055,
+        "aozora_modern_objective_bpb": 3.11947652778055,
+        "aozora_modern_raw_context_0_127_bpb": 3.131080025251613,
+        "aozora_modern_raw_context_128_511_bpb": 3.076018633026879,
+        "aozora_modern_raw_context_512_plus_bpb": 3.149168730512736,
+        "aozora_modern_bpb": 3.11947652778055,
+        "japan_law_raw_byte_bpb": 4.516862051369103,
+        "japan_law_objective_bpb": 4.516862051369103,
+        "japan_law_raw_context_0_127_bpb": 4.549167444489824,
+        "japan_law_raw_context_128_511_bpb": 4.601074101622231,
+        "japan_law_raw_context_512_plus_bpb": 4.445626579407752,
+        "japan_law_bpb": 4.516862051369103,
+        "fineweb_edu_en_raw_byte_bpb": 4.4346075531292595,
+        "fineweb_edu_en_objective_bpb": 4.436297486200182,
+        "fineweb_edu_en_raw_context_0_127_bpb": 4.450141867723517,
+        "fineweb_edu_en_raw_context_128_511_bpb": 4.4021716943504705,
+        "fineweb_edu_en_raw_context_512_plus_bpb": 4.455394018761979,
+        "fineweb_edu_en_bpb": 4.4346075531292595,
+        "fineweb_en_raw_byte_bpb": 4.57307555761461,
+        "fineweb_en_objective_bpb": 4.578050301300025,
+        "fineweb_en_raw_context_0_127_bpb": 4.602852860852555,
+        "fineweb_en_raw_context_128_511_bpb": 4.533489881209693,
+        "fineweb_en_raw_context_512_plus_bpb": 4.616712987741747,
+        "fineweb_en_bpb": 4.57307555761461,
+        "finemath_4plus_raw_byte_bpb": 5.442027523275424,
+        "finemath_4plus_objective_bpb": 5.443473508439414,
+        "finemath_4plus_raw_context_0_127_bpb": 5.466458827663104,
+        "finemath_4plus_raw_context_128_511_bpb": 4.8104942798901575,
+        "finemath_4plus_raw_context_512_plus_bpb": 5.919775227760814,
+        "finemath_4plus_bpb": 5.442027523275424,
+        "opc_code_web_raw_byte_bpb": 4.6650201352340925,
+        "opc_code_web_objective_bpb": 4.6666555217426895,
+        "opc_code_web_raw_context_0_127_bpb": 4.652349536563931,
+        "opc_code_web_raw_context_128_511_bpb": 4.679031861839844,
+        "opc_code_web_raw_context_512_plus_bpb": 4.654776790938079,
+        "opc_code_web_bpb": 4.6650201352340925
+      },
+      "consumed_input_bytes": 102400,
+      "valid_raw_target_bytes_logged": 102342,
+      "median_steady_valid_bytes_s": 27469.09228515625,
+      "peak_allocated_gib": 0.9512615203857422,
+      "peak_reserved_gib": 0.978515625,
+      "finite_gradients": true,
+      "update_steps_observed": 99,
+      "dense_equivalent_linear_training_flops": 33945550848000,
+      "frozen_entropy_linear_forward_flops_approx": 0,
+      "flops_note": "Linear GEMMs only at padded axes; excludes attention products, quantization, optimizer, packer, and entropy lookback/re-scoring. Not hardware integer operation counts.",
+      "throughput_note": "Includes diagnostic gradient/update hooks; some steady intervals include checkpoint/validation overhead. Not optimized production throughput.",
+      "checkpoint": "logs\\windows_native_20261204\\pilots\\large_55m\\step_0000000100",
+      "attention_training_flops_upper_estimate": 2900990361600,
+      "model_training_flops_estimate": 36846541209600,
+      "model_flops_estimate_note": "Dense-equivalent linear + causal-window QK/PV forward/backward; ignores document resets, elementwise/norm/loss/embedding ops, optimizer and packing. Not measured hardware FLOPs.",
+      "elapsed_seconds": 33.52192425727844,
+      "source_consumption": {
+        "source_names": [
+          "fineweb2_ja",
+          "wikipedia_ja",
+          "aozora_modern",
+          "japan_law",
+          "fineweb_edu_en",
+          "fineweb_en",
+          "finemath_4plus",
+          "opc_code_web"
+        ],
+        "target_byte_probs": [
+          0.465,
+          0.19,
+          0.02,
+          0.005,
+          0.12,
+          0.05,
+          0.06,
+          0.09
+        ],
+        "emitted_source_bytes": [
+          47087,
+          19455,
+          2048,
+          1024,
+          12283,
+          5119,
+          6144,
+          9211
+        ],
+        "emitted_source_docs": [
+          18,
+          2,
+          1,
+          1,
+          6,
+          2,
+          1,
+          6
+        ],
+        "source_epochs": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "eval_excluded_docs": {}
+      },
+      "loss_curve": [
+        {
+          "step": 10,
+          "loss": 4.745731,
+          "lr": 0.0004
+        },
+        {
+          "step": 20,
+          "loss": 4.323036,
+          "lr": 0.0004
+        },
+        {
+          "step": 30,
+          "loss": 3.560514,
+          "lr": 0.0004
+        },
+        {
+          "step": 40,
+          "loss": 2.771055,
+          "lr": 0.0004
+        },
+        {
+          "step": 50,
+          "loss": 3.042101,
+          "lr": 0.0004
+        },
+        {
+          "step": 60,
+          "loss": 3.428809,
+          "lr": 0.0004
+        },
+        {
+          "step": 70,
+          "loss": 3.26825,
+          "lr": 0.0004
+        },
+        {
+          "step": 80,
+          "loss": 2.482256,
+          "lr": 0.0004
+        },
+        {
+          "step": 90,
+          "loss": 2.634919,
+          "lr": 0.00012281414177487337
+        },
+        {
+          "step": 100,
+          "loss": 2.845258,
+          "lr": 8.000000000000001e-06
+        }
+      ],
+      "validation_curve": [
+        {
+          "step": 50,
+          "bpb": 4.792552368262844,
+          "domains": {
+            "fineweb2_ja": 4.749057185163082,
+            "wikipedia_ja": 5.310594489821978,
+            "aozora_modern": 3.6729218577365943,
+            "japan_law": 5.437365653495368,
+            "fineweb_edu_en": 4.4476873729480175,
+            "fineweb_en": 4.60841377698384,
+            "finemath_4plus": 5.405909009039533,
+            "opc_code_web": 4.708247325749745
+          }
+        },
+        {
+          "step": 100,
+          "bpb": 4.426860305182828,
+          "domains": {
+            "fineweb2_ja": 4.095571927386233,
+            "wikipedia_ja": 4.5687475832992295,
+            "aozora_modern": 3.11947652778055,
+            "japan_law": 4.516862051369103,
+            "fineweb_edu_en": 4.4346075531292595,
+            "fineweb_en": 4.57307555761461,
+            "finemath_4plus": 5.442027523275424,
+            "opc_code_web": 4.6650201352340925
+          }
+        }
+      ],
+      "restored_minus_saved_bpb": 2.4616287660705893e-05,
+      "hellaswag_16_accuracy": 0.1875,
+      "generated_text": "ltti ea sde rhastuam dn ge e ii te ie rst ae enet t tecritnoa ei",
+      "manifest": {
+        "command": [
+          "scripts/run_research_pilot.py",
+          "run",
+          "--config",
+          "logs/windows_native_20261204/pilots/large_55m.yaml"
+        ],
+        "config": "D:\\develop\\arbor-llm\\logs\\windows_native_20261204\\pilots\\large_55m.yaml",
+        "resume": null,
+        "git_sha": "2a1b31d0e376026fa8d67c2975d71f537ce79cee",
+        "torch": "2.14.0+cu130",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "started": 1796381573.9496524,
+        "script_sha256": "70ef1bfa95322fdb014a5556f88080b9ed0c3883d05a19e383d322c6af4efbd0",
+        "config_sha256": "84fa0c075a2aacca98f2634d3bfc12df5d4fa3a2d1080d53771a9da9816b62c2",
+        "python_prefix": "D:\\develop\\arbor-llm\\.venv-cuda",
+        "python_base_prefix": "C:\\Users\\hikar\\AppData\\Local\\Programs\\Python\\Python313",
+        "source_sha256": {
+          "src\\train\\train.py": "08df4a3d901a54b04bab3e5f085d0e30fbce8a894cc72d7552be2601c56a422d",
+          "src\\model\\arbor.py": "f703c9c135b17b6510a8eb74bead9581cf332a6255d82d0afbf6d07efabaf9ae",
+          "src\\train\\optim.py": "5743942ceea793bc9f0dd78d6c4f19686b06a162cd726ebd359f737a20a52212",
+          "src\\data\\byte_dataset.py": "ab2d8a9b709671d92c6c46dc66a1e910766eafe3f51f48087509b49b44357a6f"
+        },
+        "exit_code": 0,
+        "elapsed_seconds": 33.52192425727844
+      },
+      "model_sha256": "7345fe1daf8747164c853010ac693063d5c9f02486c616080a030c04432fb592"
+    },
+    {
+      "run": "medium_38m",
+      "status": "trained",
+      "step": 100,
+      "parameters": 38027776,
+      "initial_logged_loss": 4.622437,
+      "final_loss": 3.049199,
+      "validation_bpb": 4.4398690507136225,
+      "domain_bpb": {
+        "fineweb2_ja_raw_byte_bpb": 4.473293778049238,
+        "fineweb2_ja_objective_bpb": 4.477013641506215,
+        "fineweb2_ja_raw_context_0_127_bpb": 4.676925020571985,
+        "fineweb2_ja_raw_context_128_511_bpb": 4.663751131041697,
+        "fineweb2_ja_raw_context_512_plus_bpb": 4.1541894260625405,
+        "fineweb2_ja_bpb": 4.473293778049238,
+        "wikipedia_ja_raw_byte_bpb": 4.950266500719297,
+        "wikipedia_ja_objective_bpb": 4.950266500719297,
+        "wikipedia_ja_raw_context_0_127_bpb": 4.944816972452733,
+        "wikipedia_ja_raw_context_128_511_bpb": 4.964034887135646,
+        "wikipedia_ja_raw_context_512_plus_bpb": 4.9413023349997,
+        "wikipedia_ja_bpb": 4.950266500719297,
+        "aozora_modern_raw_byte_bpb": 3.3759229541697997,
+        "aozora_modern_objective_bpb": 3.3759229541697997,
+        "aozora_modern_raw_context_0_127_bpb": 3.3969098250719374,
+        "aozora_modern_raw_context_128_511_bpb": 3.3325912373543116,
+        "aozora_modern_raw_context_512_plus_bpb": 3.4031751530428695,
+        "aozora_modern_bpb": 3.3759229541697997,
+        "japan_law_raw_byte_bpb": 4.911563181003829,
+        "japan_law_objective_bpb": 4.911563181003829,
+        "japan_law_raw_context_0_127_bpb": 4.932185534677463,
+        "japan_law_raw_context_128_511_bpb": 4.992206218622477,
+        "japan_law_raw_context_512_plus_bpb": 4.845925314371434,
+        "japan_law_bpb": 4.911563181003829,
+        "fineweb_edu_en_raw_byte_bpb": 4.101367844319524,
+        "fineweb_edu_en_objective_bpb": 4.10316977499625,
+        "fineweb_edu_en_raw_context_0_127_bpb": 4.2426450215793325,
+        "fineweb_edu_en_raw_context_128_511_bpb": 4.063144702461727,
+        "fineweb_edu_en_raw_context_512_plus_bpb": 4.085001266698258,
+        "fineweb_edu_en_bpb": 4.101367844319524,
+        "fineweb_en_raw_byte_bpb": 4.243860596789466,
+        "fineweb_en_objective_bpb": 4.249133265212496,
+        "fineweb_en_raw_context_0_127_bpb": 4.29086093312545,
+        "fineweb_en_raw_context_128_511_bpb": 4.207930623000186,
+        "fineweb_en_raw_context_512_plus_bpb": 4.2701956700762915,
+        "fineweb_en_bpb": 4.243860596789466,
+        "finemath_4plus_raw_byte_bpb": 5.0896067687070845,
+        "finemath_4plus_objective_bpb": 5.091236009032124,
+        "finemath_4plus_raw_context_0_127_bpb": 5.2326008278240925,
+        "finemath_4plus_raw_context_128_511_bpb": 4.4432898797942535,
+        "finemath_4plus_raw_context_512_plus_bpb": 5.545769606106432,
+        "finemath_4plus_bpb": 5.0896067687070845,
+        "opc_code_web_raw_byte_bpb": 4.3729355901264775,
+        "opc_code_web_objective_bpb": 4.374656151736566,
+        "opc_code_web_raw_context_0_127_bpb": 4.405164719888946,
+        "opc_code_web_raw_context_128_511_bpb": 4.394214466604956,
+        "opc_code_web_raw_context_512_plus_bpb": 4.337547469371575,
+        "opc_code_web_bpb": 4.3729355901264775
+      },
+      "consumed_input_bytes": 102400,
+      "valid_raw_target_bytes_logged": 102342,
+      "median_steady_valid_bytes_s": 20532.93994140625,
+      "peak_allocated_gib": 0.7250690460205078,
+      "peak_reserved_gib": 0.734375,
+      "finite_gradients": true,
+      "update_steps_observed": 99,
+      "dense_equivalent_linear_training_flops": 23274612326400,
+      "frozen_entropy_linear_forward_flops_approx": 0,
+      "flops_note": "Linear GEMMs only at padded axes; excludes attention products, quantization, optimizer, packer, and entropy lookback/re-scoring. Not hardware integer operation counts.",
+      "throughput_note": "Includes diagnostic gradient/update hooks; some steady intervals include checkpoint/validation overhead. Not optimized production throughput.",
+      "checkpoint": "logs\\windows_native_20261204\\pilots\\medium_38m\\step_0000000100",
+      "attention_training_flops_upper_estimate": 2900990361600,
+      "model_training_flops_estimate": 26175602688000,
+      "model_flops_estimate_note": "Dense-equivalent linear + causal-window QK/PV forward/backward; ignores document resets, elementwise/norm/loss/embedding ops, optimizer and packing. Not measured hardware FLOPs.",
+      "elapsed_seconds": 41.823789834976196,
+      "source_consumption": {
+        "source_names": [
+          "fineweb2_ja",
+          "wikipedia_ja",
+          "aozora_modern",
+          "japan_law",
+          "fineweb_edu_en",
+          "fineweb_en",
+          "finemath_4plus",
+          "opc_code_web"
+        ],
+        "target_byte_probs": [
+          0.465,
+          0.19,
+          0.02,
+          0.005,
+          0.12,
+          0.05,
+          0.06,
+          0.09
+        ],
+        "emitted_source_bytes": [
+          47087,
+          19455,
+          2048,
+          1024,
+          12283,
+          5119,
+          6144,
+          9211
+        ],
+        "emitted_source_docs": [
+          18,
+          2,
+          1,
+          1,
+          6,
+          2,
+          1,
+          6
+        ],
+        "source_epochs": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "eval_excluded_docs": {}
+      },
+      "loss_curve": [
+        {
+          "step": 10,
+          "loss": 4.622437,
+          "lr": 0.0004
+        },
+        {
+          "step": 20,
+          "loss": 5.153051,
+          "lr": 0.0004
+        },
+        {
+          "step": 30,
+          "loss": 3.547104,
+          "lr": 0.0004
+        },
+        {
+          "step": 40,
+          "loss": 2.661919,
+          "lr": 0.0004
+        },
+        {
+          "step": 50,
+          "loss": 3.067625,
+          "lr": 0.0004
+        },
+        {
+          "step": 60,
+          "loss": 3.310751,
+          "lr": 0.0004
+        },
+        {
+          "step": 70,
+          "loss": 3.199928,
+          "lr": 0.0004
+        },
+        {
+          "step": 80,
+          "loss": 2.600757,
+          "lr": 0.0004
+        },
+        {
+          "step": 90,
+          "loss": 2.8232,
+          "lr": 0.00012281414177487337
+        },
+        {
+          "step": 100,
+          "loss": 3.049199,
+          "lr": 8.000000000000001e-06
+        }
+      ],
+      "validation_curve": [
+        {
+          "step": 50,
+          "bpb": 4.742760683812652,
+          "domains": {
+            "fineweb2_ja": 4.750996033174686,
+            "wikipedia_ja": 5.193408865185752,
+            "aozora_modern": 3.7208410397811966,
+            "japan_law": 5.225380353989823,
+            "fineweb_edu_en": 4.45573037123388,
+            "fineweb_en": 4.60294376726554,
+            "finemath_4plus": 5.3125205133629425,
+            "opc_code_web": 4.680175251133071
+          }
+        },
+        {
+          "step": 100,
+          "bpb": 4.4398690507136225,
+          "domains": {
+            "fineweb2_ja": 4.473293778049238,
+            "wikipedia_ja": 4.950266500719297,
+            "aozora_modern": 3.3759229541697997,
+            "japan_law": 4.911563181003829,
+            "fineweb_edu_en": 4.101367844319524,
+            "fineweb_en": 4.243860596789466,
+            "finemath_4plus": 5.0896067687070845,
+            "opc_code_web": 4.3729355901264775
+          }
+        }
+      ],
+      "restored_minus_saved_bpb": 5.893283371527502e-06,
+      "hellaswag_16_accuracy": 0.0625,
+      "generated_text": "lt a g cs t ahes uam an ar c lis asif tot a teret t te rititanti",
+      "manifest": {
+        "command": [
+          "scripts/run_research_pilot.py",
+          "run",
+          "--config",
+          "logs/windows_native_20261204/pilots/medium_38m.yaml"
+        ],
+        "config": "D:\\develop\\arbor-llm\\logs\\windows_native_20261204\\pilots\\medium_38m.yaml",
+        "resume": null,
+        "git_sha": "2a1b31d0e376026fa8d67c2975d71f537ce79cee",
+        "torch": "2.14.0+cu130",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "started": 1796381494.8400502,
+        "script_sha256": "70ef1bfa95322fdb014a5556f88080b9ed0c3883d05a19e383d322c6af4efbd0",
+        "config_sha256": "01c1d7d61c33d5a476241c112b29d33e3273abe3cc56ff9db361b95ecb1d4417",
+        "python_prefix": "D:\\develop\\arbor-llm\\.venv-cuda",
+        "python_base_prefix": "C:\\Users\\hikar\\AppData\\Local\\Programs\\Python\\Python313",
+        "source_sha256": {
+          "src\\train\\train.py": "08df4a3d901a54b04bab3e5f085d0e30fbce8a894cc72d7552be2601c56a422d",
+          "src\\model\\arbor.py": "f703c9c135b17b6510a8eb74bead9581cf332a6255d82d0afbf6d07efabaf9ae",
+          "src\\train\\optim.py": "5743942ceea793bc9f0dd78d6c4f19686b06a162cd726ebd359f737a20a52212",
+          "src\\data\\byte_dataset.py": "ab2d8a9b709671d92c6c46dc66a1e910766eafe3f51f48087509b49b44357a6f"
+        },
+        "exit_code": 0,
+        "elapsed_seconds": 41.823789834976196
+      },
+      "model_sha256": "3c57dbb7dc1c536bb344d843e00b57cfab9fe638963cb218399f53d77aed2bf9"
+    },
+    {
+      "run": "medium_41m",
+      "status": "trained",
+      "step": 100,
+      "parameters": 41697024,
+      "initial_logged_loss": 4.320702,
+      "final_loss": 2.923575,
+      "validation_bpb": 4.479338143892229,
+      "domain_bpb": {
+        "fineweb2_ja_raw_byte_bpb": 4.238393282009343,
+        "fineweb2_ja_objective_bpb": 4.241953194571026,
+        "fineweb2_ja_raw_context_0_127_bpb": 4.457733645265405,
+        "fineweb2_ja_raw_context_128_511_bpb": 4.413684748804903,
+        "fineweb2_ja_raw_context_512_plus_bpb": 3.9291182725354803,
+        "fineweb2_ja_bpb": 4.238393282009343,
+        "wikipedia_ja_raw_byte_bpb": 4.692669768369751,
+        "wikipedia_ja_objective_bpb": 4.692669768369751,
+        "wikipedia_ja_raw_context_0_127_bpb": 4.763795171434551,
+        "wikipedia_ja_raw_context_128_511_bpb": 4.712788184212582,
+        "wikipedia_ja_raw_context_512_plus_bpb": 4.659799670214922,
+        "wikipedia_ja_bpb": 4.692669768369751,
+        "aozora_modern_raw_byte_bpb": 3.201522399218511,
+        "aozora_modern_objective_bpb": 3.201522399218511,
+        "aozora_modern_raw_context_0_127_bpb": 3.2300968007114137,
+        "aozora_modern_raw_context_128_511_bpb": 3.158987879317322,
+        "aozora_modern_raw_context_512_plus_bpb": 3.226279301810212,
+        "aozora_modern_bpb": 3.201522399218511,
+        "japan_law_raw_byte_bpb": 4.661238391080715,
+        "japan_law_objective_bpb": 4.661238391080715,
+        "japan_law_raw_context_0_127_bpb": 4.663012048159064,
+        "japan_law_raw_context_128_511_bpb": 4.747709376125377,
+        "japan_law_raw_context_512_plus_bpb": 4.595941824018959,
+        "japan_law_bpb": 4.661238391080715,
+        "fineweb_edu_en_raw_byte_bpb": 4.408275932857286,
+        "fineweb_edu_en_objective_bpb": 4.409982703607579,
+        "fineweb_edu_en_raw_context_0_127_bpb": 4.422842987152046,
+        "fineweb_edu_en_raw_context_128_511_bpb": 4.381364889283786,
+        "fineweb_edu_en_raw_context_512_plus_bpb": 4.424964188172996,
+        "fineweb_edu_en_bpb": 4.408275932857286,
+        "fineweb_en_raw_byte_bpb": 4.544558186662021,
+        "fineweb_en_objective_bpb": 4.549560286479377,
+        "fineweb_en_raw_context_0_127_bpb": 4.565312064480311,
+        "fineweb_en_raw_context_128_511_bpb": 4.514785323822793,
+        "fineweb_en_raw_context_512_plus_bpb": 4.5784694968860125,
+        "fineweb_en_bpb": 4.544558186662021,
+        "finemath_4plus_raw_byte_bpb": 5.434176379324149,
+        "finemath_4plus_objective_bpb": 5.435625485911952,
+        "finemath_4plus_raw_context_0_127_bpb": 5.457169725470407,
+        "finemath_4plus_raw_context_128_511_bpb": 4.795271522186788,
+        "finemath_4plus_raw_context_512_plus_bpb": 5.917979642293143,
+        "finemath_4plus_bpb": 5.434176379324149,
+        "opc_code_web_raw_byte_bpb": 4.654247987530406,
+        "opc_code_web_objective_bpb": 4.655886864723348,
+        "opc_code_web_raw_context_0_127_bpb": 4.642585049578544,
+        "opc_code_web_raw_context_128_511_bpb": 4.665997052521343,
+        "opc_code_web_raw_context_512_plus_bpb": 4.646059281317829,
+        "opc_code_web_bpb": 4.654247987530406
+      },
+      "consumed_input_bytes": 102400,
+      "valid_raw_target_bytes_logged": 102342,
+      "median_steady_valid_bytes_s": 33902.600195312494,
+      "peak_allocated_gib": 0.7228488922119141,
+      "peak_reserved_gib": 0.75,
+      "finite_gradients": true,
+      "update_steps_observed": 99,
+      "dense_equivalent_linear_training_flops": 25489833984000,
+      "frozen_entropy_linear_forward_flops_approx": 0,
+      "flops_note": "Linear GEMMs only at padded axes; excludes attention products, quantization, optimizer, packer, and entropy lookback/re-scoring. Not hardware integer operation counts.",
+      "throughput_note": "Includes diagnostic gradient/update hooks; some steady intervals include checkpoint/validation overhead. Not optimized production throughput.",
+      "checkpoint": "logs\\windows_native_20261204\\pilots\\medium_41m\\step_0000000100",
+      "attention_training_flops_upper_estimate": 2175742771200,
+      "model_training_flops_estimate": 27665576755200,
+      "model_flops_estimate_note": "Dense-equivalent linear + causal-window QK/PV forward/backward; ignores document resets, elementwise/norm/loss/embedding ops, optimizer and packing. Not measured hardware FLOPs.",
+      "elapsed_seconds": 27.50183415412903,
+      "source_consumption": {
+        "source_names": [
+          "fineweb2_ja",
+          "wikipedia_ja",
+          "aozora_modern",
+          "japan_law",
+          "fineweb_edu_en",
+          "fineweb_en",
+          "finemath_4plus",
+          "opc_code_web"
+        ],
+        "target_byte_probs": [
+          0.465,
+          0.19,
+          0.02,
+          0.005,
+          0.12,
+          0.05,
+          0.06,
+          0.09
+        ],
+        "emitted_source_bytes": [
+          47087,
+          19455,
+          2048,
+          1024,
+          12283,
+          5119,
+          6144,
+          9211
+        ],
+        "emitted_source_docs": [
+          18,
+          2,
+          1,
+          1,
+          6,
+          2,
+          1,
+          6
+        ],
+        "source_epochs": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "eval_excluded_docs": {}
+      },
+      "loss_curve": [
+        {
+          "step": 10,
+          "loss": 4.320702,
+          "lr": 0.0004
+        },
+        {
+          "step": 20,
+          "loss": 4.183311,
+          "lr": 0.0004
+        },
+        {
+          "step": 30,
+          "loss": 4.121279,
+          "lr": 0.0004
+        },
+        {
+          "step": 40,
+          "loss": 2.767824,
+          "lr": 0.0004
+        },
+        {
+          "step": 50,
+          "loss": 2.954805,
+          "lr": 0.0004
+        },
+        {
+          "step": 60,
+          "loss": 3.447367,
+          "lr": 0.0004
+        },
+        {
+          "step": 70,
+          "loss": 3.31633,
+          "lr": 0.0004
+        },
+        {
+          "step": 80,
+          "loss": 2.522688,
+          "lr": 0.0004
+        },
+        {
+          "step": 90,
+          "loss": 2.722725,
+          "lr": 0.00012281414177487337
+        },
+        {
+          "step": 100,
+          "loss": 2.923575,
+          "lr": 8.000000000000001e-06
+        }
+      ],
+      "validation_curve": [
+        {
+          "step": 50,
+          "bpb": 4.797694365546426,
+          "domains": {
+            "fineweb2_ja": 4.587045409881191,
+            "wikipedia_ja": 5.1133149108437586,
+            "aozora_modern": 3.664393324071633,
+            "japan_law": 5.216798677685745,
+            "fineweb_edu_en": 4.603083963862918,
+            "fineweb_en": 4.761267384771065,
+            "finemath_4plus": 5.5654354580814065,
+            "opc_code_web": 4.870272010741267
+          }
+        },
+        {
+          "step": 100,
+          "bpb": 4.479338143892229,
+          "domains": {
+            "fineweb2_ja": 4.238393282009343,
+            "wikipedia_ja": 4.692669768369751,
+            "aozora_modern": 3.201522399218511,
+            "japan_law": 4.661238391080715,
+            "fineweb_edu_en": 4.408275932857286,
+            "fineweb_en": 4.544558186662021,
+            "finemath_4plus": 5.434176379324149,
+            "opc_code_web": 4.654247987530406
+          }
+        }
+      ],
+      "restored_minus_saved_bpb": 2.2368666821037664e-06,
+      "hellaswag_16_accuracy": 0.1875,
+      "generated_text": "ltti ea sde  hestuom dn  e efli te ie rst ae enet t tecritnoa ei",
+      "manifest": {
+        "command": [
+          "scripts/run_research_pilot.py",
+          "run",
+          "--config",
+          "logs/windows_native_20261204/pilots/medium_41m.yaml"
+        ],
+        "config": "D:\\develop\\arbor-llm\\logs\\windows_native_20261204\\pilots\\medium_41m.yaml",
+        "resume": null,
+        "git_sha": "2a1b31d0e376026fa8d67c2975d71f537ce79cee",
+        "torch": "2.14.0+cu130",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "started": 1796381541.6414523,
+        "script_sha256": "70ef1bfa95322fdb014a5556f88080b9ed0c3883d05a19e383d322c6af4efbd0",
+        "config_sha256": "9bfd7bbc9562f77952799f28b79b648f5b2cbe129624217292f232fd2729994f",
+        "python_prefix": "D:\\develop\\arbor-llm\\.venv-cuda",
+        "python_base_prefix": "C:\\Users\\hikar\\AppData\\Local\\Programs\\Python\\Python313",
+        "source_sha256": {
+          "src\\train\\train.py": "08df4a3d901a54b04bab3e5f085d0e30fbce8a894cc72d7552be2601c56a422d",
+          "src\\model\\arbor.py": "f703c9c135b17b6510a8eb74bead9581cf332a6255d82d0afbf6d07efabaf9ae",
+          "src\\train\\optim.py": "5743942ceea793bc9f0dd78d6c4f19686b06a162cd726ebd359f737a20a52212",
+          "src\\data\\byte_dataset.py": "ab2d8a9b709671d92c6c46dc66a1e910766eafe3f51f48087509b49b44357a6f"
+        },
+        "exit_code": 0,
+        "elapsed_seconds": 27.50183415412903
+      },
+      "model_sha256": "892936c755d5e3c7e53bb3c00e62c5f8d57a43ed870c5403df39a467f32b6997"
+    },
+    {
+      "run": "small_19m",
+      "status": "trained",
+      "step": 100,
+      "parameters": 19147264,
+      "initial_logged_loss": 4.184242,
+      "final_loss": 2.872106,
+      "validation_bpb": 4.175783484151369,
+      "domain_bpb": {
+        "fineweb2_ja_raw_byte_bpb": 4.1530068459552325,
+        "fineweb2_ja_objective_bpb": 4.15643347967916,
+        "fineweb2_ja_raw_context_0_127_bpb": 4.3637387095230915,
+        "fineweb2_ja_raw_context_128_511_bpb": 4.31177211147281,
+        "fineweb2_ja_raw_context_512_plus_bpb": 3.8669985422981834,
+        "fineweb2_ja_bpb": 4.1530068459552325,
+        "wikipedia_ja_raw_byte_bpb": 4.563716316839563,
+        "wikipedia_ja_objective_bpb": 4.563716316839563,
+        "wikipedia_ja_raw_context_0_127_bpb": 4.635756065667675,
+        "wikipedia_ja_raw_context_128_511_bpb": 4.60722511845789,
+        "wikipedia_ja_raw_context_512_plus_bpb": 4.513074735423128,
+        "wikipedia_ja_bpb": 4.563716316839563,
+        "aozora_modern_raw_byte_bpb": 3.2408261963594662,
+        "aozora_modern_objective_bpb": 3.2408261963594662,
+        "aozora_modern_raw_context_0_127_bpb": 3.2895513750973375,
+        "aozora_modern_raw_context_128_511_bpb": 3.177722006803358,
+        "aozora_modern_raw_context_512_plus_bpb": 3.2759730868377424,
+        "aozora_modern_bpb": 3.2408261963594662,
+        "japan_law_raw_byte_bpb": 4.649839982920806,
+        "japan_law_objective_bpb": 4.649839982920806,
+        "japan_law_raw_context_0_127_bpb": 4.658340569405002,
+        "japan_law_raw_context_128_511_bpb": 4.735426489855855,
+        "japan_law_raw_context_512_plus_bpb": 4.58352493460064,
+        "japan_law_bpb": 4.649839982920806,
+        "fineweb_edu_en_raw_byte_bpb": 3.8102780166184056,
+        "fineweb_edu_en_objective_bpb": 3.8120715561142706,
+        "fineweb_edu_en_raw_context_0_127_bpb": 3.9533008749502208,
+        "fineweb_edu_en_raw_context_128_511_bpb": 3.7730211493284758,
+        "fineweb_edu_en_raw_context_512_plus_bpb": 3.79255820648384,
+        "fineweb_edu_en_bpb": 3.8102780166184056,
+        "fineweb_en_raw_byte_bpb": 3.99055491689748,
+        "fineweb_en_objective_bpb": 3.995733227058515,
+        "fineweb_en_raw_context_0_127_bpb": 4.061057873795781,
+        "fineweb_en_raw_context_128_511_bpb": 3.9499014750830996,
+        "fineweb_en_raw_context_512_plus_bpb": 4.00883943132047,
+        "fineweb_en_bpb": 3.99055491689748,
+        "finemath_4plus_raw_byte_bpb": 4.88538944404,
+        "finemath_4plus_objective_bpb": 4.886908055288013,
+        "finemath_4plus_raw_context_0_127_bpb": 4.958217915048515,
+        "finemath_4plus_raw_context_128_511_bpb": 4.236041899734275,
+        "finemath_4plus_raw_context_512_plus_bpb": 5.3633641784609045,
+        "finemath_4plus_bpb": 4.88538944404,
+        "opc_code_web_raw_byte_bpb": 4.112499697392227,
+        "opc_code_web_objective_bpb": 4.114194834755028,
+        "opc_code_web_raw_context_0_127_bpb": 4.194109192990496,
+        "opc_code_web_raw_context_128_511_bpb": 4.123555725252406,
+        "opc_code_web_raw_context_512_plus_bpb": 4.069120165150495,
+        "opc_code_web_bpb": 4.112499697392227
+      },
+      "consumed_input_bytes": 102400,
+      "valid_raw_target_bytes_logged": 102342,
+      "median_steady_valid_bytes_s": 34627.624414062506,
+      "peak_allocated_gib": 0.3790760040283203,
+      "peak_reserved_gib": 0.390625,
+      "finite_gradients": true,
+      "update_steps_observed": 99,
+      "dense_equivalent_linear_training_flops": 11678200627200,
+      "frozen_entropy_linear_forward_flops_approx": 0,
+      "flops_note": "Linear GEMMs only at padded axes; excludes attention products, quantization, optimizer, packer, and entropy lookback/re-scoring. Not hardware integer operation counts.",
+      "throughput_note": "Includes diagnostic gradient/update hooks; some steady intervals include checkpoint/validation overhead. Not optimized production throughput.",
+      "checkpoint": "logs\\windows_native_20261204\\pilots\\small_19m\\step_0000000100",
+      "attention_training_flops_upper_estimate": 1450495180800,
+      "model_training_flops_estimate": 13128695808000,
+      "model_flops_estimate_note": "Dense-equivalent linear + causal-window QK/PV forward/backward; ignores document resets, elementwise/norm/loss/embedding ops, optimizer and packing. Not measured hardware FLOPs.",
+      "elapsed_seconds": 39.6657395362854,
+      "source_consumption": {
+        "source_names": [
+          "fineweb2_ja",
+          "wikipedia_ja",
+          "aozora_modern",
+          "japan_law",
+          "fineweb_edu_en",
+          "fineweb_en",
+          "finemath_4plus",
+          "opc_code_web"
+        ],
+        "target_byte_probs": [
+          0.465,
+          0.19,
+          0.02,
+          0.005,
+          0.12,
+          0.05,
+          0.06,
+          0.09
+        ],
+        "emitted_source_bytes": [
+          47087,
+          19455,
+          2048,
+          1024,
+          12283,
+          5119,
+          6144,
+          9211
+        ],
+        "emitted_source_docs": [
+          18,
+          2,
+          1,
+          1,
+          6,
+          2,
+          1,
+          6
+        ],
+        "source_epochs": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "eval_excluded_docs": {}
+      },
+      "loss_curve": [
+        {
+          "step": 10,
+          "loss": 4.184242,
+          "lr": 0.0004
+        },
+        {
+          "step": 20,
+          "loss": 4.731178,
+          "lr": 0.0004
+        },
+        {
+          "step": 30,
+          "loss": 3.391098,
+          "lr": 0.0004
+        },
+        {
+          "step": 40,
+          "loss": 2.37365,
+          "lr": 0.0004
+        },
+        {
+          "step": 50,
+          "loss": 2.923004,
+          "lr": 0.0004
+        },
+        {
+          "step": 60,
+          "loss": 3.093292,
+          "lr": 0.0004
+        },
+        {
+          "step": 70,
+          "loss": 3.004135,
+          "lr": 0.0004
+        },
+        {
+          "step": 80,
+          "loss": 2.454106,
+          "lr": 0.0004
+        },
+        {
+          "step": 90,
+          "loss": 2.678499,
+          "lr": 0.00012281414177487337
+        },
+        {
+          "step": 100,
+          "loss": 2.872106,
+          "lr": 8.000000000000001e-06
+        }
+      ],
+      "validation_curve": [
+        {
+          "step": 50,
+          "bpb": 4.617878449534542,
+          "domains": {
+            "fineweb2_ja": 4.559789381494138,
+            "wikipedia_ja": 5.050269338707819,
+            "aozora_modern": 3.613700233851264,
+            "japan_law": 5.070951972300581,
+            "fineweb_edu_en": 4.34661911172127,
+            "fineweb_en": 4.481910824501475,
+            "finemath_4plus": 5.2268751898035894,
+            "opc_code_web": 4.592808314529141
+          }
+        },
+        {
+          "step": 100,
+          "bpb": 4.175783484151369,
+          "domains": {
+            "fineweb2_ja": 4.1530068459552325,
+            "wikipedia_ja": 4.563716316839563,
+            "aozora_modern": 3.2408261963594662,
+            "japan_law": 4.649839982920806,
+            "fineweb_edu_en": 3.8102780166184056,
+            "fineweb_en": 3.99055491689748,
+            "finemath_4plus": 4.88538944404,
+            "opc_code_web": 4.112499697392227
+          }
+        }
+      ],
+      "restored_minus_saved_bpb": -8.60333333463359e-08,
+      "hellaswag_16_accuracy": 0.0625,
+      "generated_text": "lthite cs t bhes unor n pe colis acif tothaf catid y f rotiounti",
+      "manifest": {
+        "command": [
+          "scripts/run_research_pilot.py",
+          "run",
+          "--config",
+          "logs/windows_native_20261204/pilots/small_19m.yaml"
+        ],
+        "config": "D:\\develop\\arbor-llm\\logs\\windows_native_20261204\\pilots\\small_19m.yaml",
+        "resume": null,
+        "git_sha": "2a1b31d0e376026fa8d67c2975d71f537ce79cee",
+        "torch": "2.14.0+cu130",
+        "gpu": "NVIDIA GeForce RTX 4090",
+        "started": 1796381450.3653176,
+        "script_sha256": "70ef1bfa95322fdb014a5556f88080b9ed0c3883d05a19e383d322c6af4efbd0",
+        "config_sha256": "82ee382e3f2814d6ca2265eb27895e60e6a5a21287b61cc5e94092fd6efe56ac",
+        "python_prefix": "D:\\develop\\arbor-llm\\.venv-cuda",
+        "python_base_prefix": "C:\\Users\\hikar\\AppData\\Local\\Programs\\Python\\Python313",
+        "source_sha256": {
+          "src\\train\\train.py": "08df4a3d901a54b04bab3e5f085d0e30fbce8a894cc72d7552be2601c56a422d",
+          "src\\model\\arbor.py": "f703c9c135b17b6510a8eb74bead9581cf332a6255d82d0afbf6d07efabaf9ae",
+          "src\\train\\optim.py": "5743942ceea793bc9f0dd78d6c4f19686b06a162cd726ebd359f737a20a52212",
+          "src\\data\\byte_dataset.py": "ab2d8a9b709671d92c6c46dc66a1e910766eafe3f51f48087509b49b44357a6f"
+        },
+        "exit_code": 0,
+        "elapsed_seconds": 39.6657395362854
+      },
+      "model_sha256": "1d4a8823782cd61fa51c8db1dfccc63addecbe84295ad171651e6b909ed9a782"
+    }
+  ],
+  "resume": {
+    "reference_step": 100,
+    "resumed_step": 100,
+    "reference_consumed_bytes": 102400,
+    "resumed_consumed_bytes": 102400,
+    "relative_weight_l2": 0.0004806979902049405,
+    "bitwise_weights_equal": false,
+    "validation_bpb_delta": 0.00033746575220394703,
+    "exact_resume_claim": false,
+    "note": "Cumulative byte accounting fixed. Small numerical differences remain; cause not established."
+  },
+  "initial_global_interventions": [
+    {
+      "run": "arbor_local_bf16",
+      "platform": "initial Linux container, stopped at user's request",
+      "metrics": {
+        "normal": {
+          "raw_byte_count": 2044.0,
+          "raw_byte_bpb": 4.439881002359982
+        },
+        "zero": {
+          "raw_byte_count": 2044.0,
+          "raw_byte_bpb": 4.466094890139406,
+          "logits_relative_l2": 0.2813485562801361
+        },
+        "swapped_series": {
+          "raw_byte_count": 2044.0,
+          "raw_byte_bpb": 4.43958874897673,
+          "logits_relative_l2": 0.001133112353272736
+        }
+      },
+      "remote_prefix": {
+        "normal_suffix": {
+          "raw_byte_nll": 395.9003601074219,
+          "raw_byte_count": 126.0,
+          "objective_nll": 411.5159912109375,
+          "objective_count": 128.0,
+          "raw_byte_bpb": 4.533043541374067,
+          "raw_byte_nll_mean": 3.142066350058904,
+          "objective_bpb": 4.638219373175983,
+          "objective_nll_mean": 3.214968681335449
+        },
+        "changed_suffix": {
+          "raw_byte_nll": 395.7352294921875,
+          "raw_byte_count": 126.0,
+          "objective_nll": 411.3540344238281,
+          "objective_count": 128.0,
+          "raw_byte_bpb": 4.531152802328847,
+          "raw_byte_nll_mean": 3.1407557896205356,
+          "objective_bpb": 4.636393949319725,
+          "objective_nll_mean": 3.2137033939361572
+        },
+        "probability_l1": 0.006570542696863413,
+        "local_attention_window": null,
+        "note": "All-history Local attention also sees the changed prefix; this is not a Global-only attribution."
+      }
+    },
+    {
+      "run": "arbor_static",
+      "platform": "initial Linux container, stopped at user's request",
+      "metrics": {
+        "normal": {
+          "raw_byte_count": 2044.0,
+          "raw_byte_bpb": 4.513244183601677
+        },
+        "zero": {
+          "raw_byte_count": 2044.0,
+          "raw_byte_bpb": 4.5221003571741285,
+          "logits_relative_l2": 0.31896016001701355
+        },
+        "swapped_series": {
+          "raw_byte_count": 2044.0,
+          "raw_byte_bpb": 4.513107017509065,
+          "logits_relative_l2": 0.0010602821130305529
+        }
+      },
+      "remote_prefix": {
+        "normal_suffix": {
+          "raw_byte_nll": 403.0494384765625,
+          "raw_byte_count": 126.0,
+          "objective_nll": 417.3925476074219,
+          "objective_count": 128.0,
+          "raw_byte_bpb": 4.6149002073271275,
+          "raw_byte_nll_mean": 3.1988050672743054,
+          "objective_bpb": 4.7044543635721725,
+          "objective_nll_mean": 3.2608792781829834
+        },
+        "changed_suffix": {
+          "raw_byte_nll": 403.1717529296875,
+          "raw_byte_count": 126.0,
+          "objective_nll": 417.5112609863281,
+          "objective_count": 128.0,
+          "raw_byte_bpb": 4.616300703001354,
+          "raw_byte_nll_mean": 3.1997758169022816,
+          "objective_bpb": 4.705792388595886,
+          "objective_nll_mean": 3.2618067264556885
+        },
+        "probability_l1": 0.010685689747333527,
+        "local_attention_window": null,
+        "note": "All-history Local attention also sees the changed prefix; this is not a Global-only attribution."
+      }
+    }
+  ],
+  "blocked": [
+    "Windows Arbor CUDA boundary extension: cl.exe absent; Build Tools installer exited 1602.",
+    "Matched Arbor quantization/patching baseline and coupled entropy-size ablation are incomplete."
+  ],
+  "checks": {
+    "native_cpu_regressions": "346 passed, 10 skipped",
+    "native_gpu_training_contracts": "2 passed, 2 failed at unavailable C++ boundary extension"
+  }
+}

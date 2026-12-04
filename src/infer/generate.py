@@ -109,14 +109,14 @@ def resolve_checkpoint(which: str, ckpt_root: Path) -> Path:
 def load_checkpoint_config(ckpt_dir: Path, config_path: Path | None = None) -> dict:
     """checkpoint 内の config.yaml を優先して読む。無ければ --config を要求する."""
     if config_path is not None:
-        with config_path.open() as f:
+        with config_path.open(encoding="utf-8") as f:
             return yaml.safe_load(f)
     cfg_file = ckpt_dir / "config.yaml"
     if not cfg_file.exists():
         raise FileNotFoundError(
             f"{cfg_file} がありません。--config で学習時の config を指定してください。"
         )
-    with cfg_file.open() as f:
+    with cfg_file.open(encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 

@@ -27,6 +27,44 @@ from src.train.train import configure_training_bitnet
 from src.train.checkpoint import CheckpointManager
 
 
+def test_step_based_resume_keeps_cumulative_consumed_bytes(tmp_path, monkeypatch):
+    import json
+    import yaml
+    from src.train.train import main
+
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_bytes(b"abcdefgh" * 16)
+    first = tmp_path / "first"
+    resumed = tmp_path / "resumed"
+    config = {
+        "seed": 42,
+        "model": {"arch": "byte_lm", "hidden_size": 16, "num_heads": 2, "num_kv_heads": 1,
+                  "intermediate_size": 32, "num_hidden_layers": 1, "max_bytes": 16, "bitnet": False},
+        "data": {"source": f"file:{corpus}", "context_length": 8, "packing": "concat",
+                 "num_workers": 0, "pin_memory": False},
+        "optim": {"optimizer": "adamw", "state_precision": "fp32", "lr": 0.001,
+                  "scheduler": "wsd", "total_steps": 2, "warmup_steps": 0, "grad_clip": 1.0},
+        "speed": {"device": "cpu", "precision": "fp32", "torch_compile": False,
+                  "micro_batch_size": 1, "grad_accum_steps": 1, "cpu_prefetch_depth": 0},
+        "checkpoint": {"dir": str(first), "save_every_steps": 1, "async_save": False},
+        "logging": {"log_every_steps": 1}, "validation": {"enabled": False},
+        "sampling": {"enabled": False},
+    }
+    path = tmp_path / "pilot.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["train", "--config", str(path), "--dry-run"])
+    assert main() == 0
+    checkpoint = first / "step_0000000001"
+    assert json.loads((checkpoint / "meta.json").read_text())["extra"]["consumed_bytes"] == 8
+    config["checkpoint"]["dir"] = str(resumed)
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["train", "--config", str(path), "--resume", str(checkpoint)])
+    assert main() == 0
+    meta = json.loads((resumed / "step_0000000002" / "meta.json").read_text())
+    assert meta["global_step"] == 2
+    assert meta["extra"]["consumed_bytes"] == 16
+
+
 def test_training_bitnet_initialization_enables_requested_cache(capsys):
     from src.model.bitlinear import BitLinear
 

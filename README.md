@@ -104,6 +104,34 @@ validationはtraining用`torch.compile` wrapperを流用しない。既定は共
 
 ## セットアップ
 
+### Windows ネイティブ / CUDA
+
+Python 3.13の専用venvを作り、CUDA版PyTorch 2.14と対応するWindows版Tritonを導入する。
+既存のCPU用venvをCUDA版へ置き換えない。
+
+```powershell
+python -m venv .venv-cuda
+.\.venv-cuda\Scripts\python.exe -m pip install -r requirements-windows.txt
+
+# Entropy LMの標準学習。保存先はLinuxリンクのcheckpointsを避けて指定する。
+.\scripts\train_windows.ps1 -Config .\configs\entropy_lm.yaml -CheckpointDir .\checkpoints_windows\entropy_lm
+
+# 再開
+.\scripts\train_windows.ps1 -Config .\configs\entropy_lm.yaml -CheckpointDir .\checkpoints_windows\entropy_lm -Resume latest
+```
+
+標準Entropy LM configは200,000 stepsの本走設定。`data_files` は実際のWindows上の
+配置に合わせる。wrapperはUTF-8、venvのPATH、書込み可能なcache、単一compile threadを設定する。
+`-CheckpointDir` 指定時は、モデル・データ・optimizerを維持した実効configをlogsへ保存する。
+Windowsのlatest/best/finalは管理者権限不要のversion付きpointer fileで、trainerと参照推論が解決する。
+POSIX側は従来のsymlinkを維持する。
+
+Entropy LM単体はWindows CUDAで実学習・復元を確認済み。Arbor本体のCUDA境界extensionには
+別途MSVC C++ Build Tools / Windows SDK / CUDA Toolkitが必要。
+[Triton Windowsの対応表](https://github.com/triton-lang/triton-windows/blob/readme/README.md)を参照する。
+
+### Linux / CUDA
+
 ```bash
 sudo apt install -y git python3 python3-venv python3-dev build-essential ninja-build
 # entropy/space 動的 patching を CUDA で使う場合は nvcc + CUDA headers も必要

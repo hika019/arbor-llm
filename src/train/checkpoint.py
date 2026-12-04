@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 import torch
 import yaml
+from src.checkpoint_paths import REFERENCE_FORMAT, resolve_checkpoint_reference
 from safetensors.torch import load_file as safe_load
 from safetensors.torch import save_file as safe_save
 
@@ -156,13 +157,13 @@ class CheckpointManager:
                 if dataloader_state_cpu is not None:
                     torch.save(dataloader_state_cpu, tmp_dir / "dataloader.pt")
                 torch.save(rng_state, tmp_dir / "rng.pt")
-                (tmp_dir / "meta.json").write_text(meta_json)
+                (tmp_dir / "meta.json").write_text(meta_json, encoding="utf-8")
                 if config_yaml is not None:
-                    (tmp_dir / "config.yaml").write_text(config_yaml)
+                    (tmp_dir / "config.yaml").write_text(config_yaml, encoding="utf-8")
                 _fsync_tree(tmp_dir)
 
                 # 3) publish. ``step_dir`` was checked above; do not remove old data here.
-                os.rename(tmp_dir, step_dir)
+                _publish_move(tmp_dir, step_dir, replace=False)
                 _fsync_dir(self.root)
 
                 # 4) update symlinks
@@ -226,13 +227,9 @@ class CheckpointManager:
 
         meta_path = path / "meta.json"
         tmp_path = path / "meta.json.tmp"
-        tmp_path.write_text(json.dumps(meta.to_dict(), indent=2))
-        fd = os.open(tmp_path, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp_path, meta_path)
+        tmp_path.write_text(json.dumps(meta.to_dict(), indent=2), encoding="utf-8")
+        _fsync_file(tmp_path)
+        _publish_move(tmp_path, meta_path, replace=True)
         _fsync_dir(path)
         if is_best:
             _atomic_symlink(self.root / "best", path.name)
@@ -281,7 +278,7 @@ class CheckpointManager:
                 ckpt_dir / "dataloader.pt", map_location="cpu", weights_only=False
             )
 
-        meta = CheckpointMeta.from_dict(json.loads((ckpt_dir / "meta.json").read_text()))
+        meta = CheckpointMeta.from_dict(json.loads((ckpt_dir / "meta.json").read_text(encoding="utf-8")))
         return meta, dataloader_state
 
     # ------------------------------------------------------------ resolve
@@ -290,11 +287,12 @@ class CheckpointManager:
             return self.root / _step_name(which)
         if which in ("latest", "best", "final"):
             link = self.root / which
-            if link.is_symlink():
-                return (self.root / os.readlink(link)).resolve()
+            if link.is_symlink() or link.is_file():
+                return resolve_checkpoint_reference(link)
             return None
         p = Path(which)
-        return p if p.is_absolute() else self.root / which
+        path = p if p.is_absolute() else self.root / which
+        return resolve_checkpoint_reference(path) if path.name in ("latest", "best", "final") else path
 
     # -------------------------------------------------------------- prune
     def _prune(self) -> None:
@@ -308,8 +306,8 @@ class CheckpointManager:
         protected: set[Path] = set()
         for link_name in ("latest", "best", "final"):
             link = self.root / link_name
-            if link.is_symlink():
-                protected.add((self.root / os.readlink(link)).resolve())
+            if link.is_symlink() or link.is_file():
+                protected.add(resolve_checkpoint_reference(link))
         protected.update(p.resolve() for p in steps[-self.keep_last_k :])
         # Long-term keeps: every N steps.
         if self.keep_every_n_steps:
@@ -358,12 +356,43 @@ def _atomic_symlink(link: Path, target_name: str) -> None:
     tmp = link.with_name(link.name + ".tmp")
     if tmp.exists() or tmp.is_symlink():
         tmp.unlink()
-    tmp.symlink_to(target_name)
-    os.replace(tmp, link)
+    if os.name == "nt":
+        tmp.write_text(json.dumps({"format": REFERENCE_FORMAT, "target": target_name}), encoding="utf-8")
+        _fsync_file(tmp)
+    else:
+        tmp.symlink_to(target_name)
+    _publish_move(tmp, link, replace=True)
     _fsync_dir(link.parent)
 
 
+def _publish_move(source: Path, target: Path, *, replace: bool) -> None:
+    if os.name != "nt":
+        (os.replace if replace else os.rename)(source, target)
+        return
+    # Windows has no POSIX directory fsync. Flush payload files first and
+    # publish with MoveFileExW WRITE_THROUGH; never use COPY_ALLOWED.
+    import ctypes
+    from ctypes import wintypes
+
+    move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+    move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    move.restype = wintypes.BOOL
+    if not move(str(source.absolute()), str(target.absolute()), 0x8 | (0x1 if replace else 0)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _fsync_file(path: Path) -> None:
+    # The Windows CRT rejects _commit/fsync on a read-only descriptor.
+    fd = os.open(path, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _fsync_dir(path: Path) -> None:
+    if os.name == "nt":
+        return  # Metadata publication is flushed by _publish_move.
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -374,11 +403,7 @@ def _fsync_dir(path: Path) -> None:
 def _fsync_tree(path: Path) -> None:
     for p in path.iterdir():
         if p.is_file():
-            fd = os.open(p, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            _fsync_file(p)
     _fsync_dir(path)
 
 

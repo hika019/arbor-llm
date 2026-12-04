@@ -7,6 +7,26 @@ import torch
 import yaml
 
 from src.train.checkpoint import CheckpointManager, CheckpointMeta
+from src.checkpoint_paths import REFERENCE_FORMAT, resolve_checkpoint_reference
+
+
+def test_portable_checkpoint_reference_and_absolute_lookup(tmp_path):
+    step = tmp_path / "step_0000000003"
+    step.mkdir()
+    reference = tmp_path / "latest"
+    reference.write_text(json.dumps({"format": REFERENCE_FORMAT, "target": step.name}), encoding="utf-8")
+    manager = CheckpointManager(tmp_path, async_save=False)
+    assert resolve_checkpoint_reference(reference) == step.resolve()
+    assert manager.resolve("latest") == step.resolve()
+    assert manager.resolve(str(reference)) == step.resolve()
+
+
+@pytest.mark.parametrize("value", [[], {"format": REFERENCE_FORMAT, "target": "../step_0000000003"}])
+def test_checkpoint_reference_rejects_invalid_target(tmp_path, value):
+    reference = tmp_path / "latest"
+    reference.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid checkpoint reference"):
+        resolve_checkpoint_reference(reference)
 
 
 def _model() -> torch.nn.Module:

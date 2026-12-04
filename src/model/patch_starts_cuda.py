@@ -47,7 +47,7 @@ def _load_extension():
             sources=[str(src_dir / "patch_starts.cpp"), str(src_dir / "patch_starts.cu")],
             build_directory=str(build_dir),
             extra_include_paths=include_paths,
-            extra_cflags=["-O3"],
+            extra_cflags=["/O2"] if os.name == "nt" else ["-O3"],
             extra_cuda_cflags=["-O3"],
             verbose=bool(int(os.environ.get("ARBOR_EXT_VERBOSE", "0"))),
         )

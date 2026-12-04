@@ -544,6 +544,13 @@ class ByteStreamDataset(IterableDataset):
             print(f"[data] {len(specs)} source を開いています (Hub のファイル一覧解決、並列)...", flush=True)
         if self.parallel_source_init and len(specs) > 1:
             from concurrent.futures import ThreadPoolExecutor
+            from tqdm.auto import tqdm
+
+            # HF builders use tqdm.contrib.concurrent.ensure_lock. If several
+            # source-open threads first enter with no lock, each context can
+            # delete the same class attribute on exit. Initialize it before
+            # launching workers; keep the independent source opens parallel.
+            tqdm.get_lock()
             with ThreadPoolExecutor(max_workers=len(specs), thread_name_prefix="source-open") as ex:
                 streams = list(ex.map(build_one, range(len(specs)), specs))
         else:
