@@ -1,17 +1,20 @@
-# torch は CUDA 版を別途: pip install torch --index-url https://download.pytorch.org/whl/cu130
+# Linux: install PyTorch and the CUDA build toolchain together for CUDA 13.4.
+--extra-index-url https://download.pytorch.org/whl/cu134
+torch==2.15.0+cu134; sys_platform == "linux"
 pyyaml>=6.0
 numpy>=1.26
 safetensors>=0.4.3
 datasets==4.8.5
 zstandard>=0.22
 pyarrow==25.0.1
-nvidia-cuda-nvcc==13.0.*; sys_platform != "darwin"
-# nvcc leaves these dependencies unbounded; mixed 13.4 NVVM/CRT generates
-# PTX/stubs that the 13.0 assembler/runtime headers cannot compile.
-nvidia-nvvm==13.0.*; sys_platform != "darwin"
-nvidia-cuda-crt==13.0.*; sys_platform != "darwin"
-nvidia-cuda-runtime==13.0.*; sys_platform != "darwin"
-nvidia-cuda-cccl==13.0.*; sys_platform != "darwin"
+nvidia-cuda-nvcc==13.4.59; sys_platform != "darwin"
+# nvcc leaves these dependencies unbounded; keep NVVM, CRT, runtime headers
+# on the same CUDA minor version as PyTorch and nvcc.
+nvidia-nvvm==13.4.59; sys_platform != "darwin"
+nvidia-cuda-crt==13.4.59; sys_platform != "darwin"
+nvidia-cuda-runtime==13.4.49; sys_platform != "darwin"
+# CCCL has independent versioning; this is the CUDA Toolkit 13.4.1 version used by PyTorch.
+nvidia-cuda-cccl==13.3.4.2.1; sys_platform != "darwin"
 ninja>=1.11
 transformers>=4.45
 accelerate>=0.33

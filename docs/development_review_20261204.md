@@ -1107,3 +1107,29 @@ BF16の0.125等を隠して完全一致と報告せず、境界の一致とlogit
 `cleanup_undated_checkpoints.py`、4つの関連testファイル、および本レビュー/experiments JSON。
 次の最優先は、今回の再現条件を保ったcompiled low-bit切り分けと、
 十分な学習byte予算・複数seedでのGlobal内容寄与の再測定。
+
+
+### WSL2環境・READMEの追加コミット
+
+前項の `614cada` はモデル検証に関する変更のみをコミットし、開始時から残っていた
+README / requirements / env の変更を保持していた。ユーザーの追加指示を受け、
+改行コードを除外して差分を確認したところ、実質変更は次の5ファイルだった。
+`README.md`、`requirements.txt`、`scripts/env.sh`、`scripts/env_common.sh`、
+既に削除されていた `scripts/env313.sh`。その他の既存tracked差分はCRLF/LFのみ。
+
+現在のインストール済みdistributionをmetadataで確認し、requirementsの既存変更が
+PyTorch2.15.0+cu134、nvcc/NVVM/CRT13.4.59、runtime13.4.49、CCCL13.3.4.2.1と一致することを確認した。
+依存の追加・更新や環境再構築は実施していない。
+READMEは現在のPython3.14.4 / Triton3.9.0等と既存環境を再利用する手順を記載した。
+過去の1000-step A/Bのtorch2.11+cu128は当時の値を維持し、現在のCUDA版へ書き換えない。
+compile threadの説明も実際の既定6と上書き方法に合わせた。
+
+`env.sh`のPython3.12固定includeを、選択した.venvのsysconfigから取得するよう修正した。
+CUDA_HOMEはそのPythonのsite-packages内nvidia/cu13から検出し、既存指定を尊重する。
+旧env313 launcherの削除を記録したが、Python環境自体は削除していない。
+
+検証コマンド: `bash -n scripts/env.sh scripts/env_common.sh`、および別shellで
+`unset CUDA_HOME; source scripts/env.sh` の後、Python.h / nvccの存在とPATHを確認した。
+結果はPython3.14.4、torch2.15.0+cu134、include=/usr/include/python3.14、
+CUDA_HOME=/home/hikar/.venv/lib/python3.14/site-packages/nvidia/cu13、compile threads=6。
+構文検査・source確認は成功。モデルの追加実験は開始していない。

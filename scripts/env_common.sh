@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
-# env.sh / env313.sh が共有する toolchain + inductor 設定。
+# env.sh から読み込む toolchain + inductor 設定。
 # 単体では source しない。呼び出し側が ARBOR_PY_INCLUDE (Python.h のあるディレクトリ)
 # を設定してから source する。
-#
-# ここを env.sh 側にだけ置いていた結果、env313.sh (本走の Python 3.13) では
-# gcc も inductor の設定も効かず、torch.compile が黙って eager に落ちる /
-# nsys の計測が本走と別環境になる、という事故が起きた (2026-09-24)。
 _ENVC_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _ENVC_MAMBA_ENV="${HOME}/.mamba/envs/arbor-build"
+# 第1引数は呼び出し側が選んだPython。PATH変更前に確定する。
+_ENVC_PYTHON="${1:-$(command -v python || command -v python3)}"
+
+# pip版CUDA Toolkitは通常の /usr/local/cuda に無いため明示的に検出する。
+# resolve()で.venvがシンボリックリンクの場合も実体のパスを使用する。
+if [[ -z "${CUDA_HOME:-}" && -n "${_ENVC_PYTHON}" ]]; then
+  _ENVC_CUDA_HOME="$("${_ENVC_PYTHON}" -c \
+    'import pathlib, sysconfig; print((pathlib.Path(sysconfig.get_path("purelib")) / "nvidia/cu13").resolve())' \
+    2>/dev/null)"
+  if [[ -x "${_ENVC_CUDA_HOME}/bin/nvcc" ]]; then
+    export CUDA_HOME="${_ENVC_CUDA_HOME}"
+  fi
+fi
+if [[ -n "${CUDA_HOME:-}" && -x "${CUDA_HOME}/bin/nvcc" ]]; then
+  export PATH="${CUDA_HOME}/bin:${PATH}"
+fi
 
 if [[ -d "${_ENVC_MAMBA_ENV}/bin" ]]; then
   # micromamba の gcc/g++ を通す。これが無いと inductor はエラーを出さずに
@@ -35,4 +47,4 @@ export PYTHONPATH="${_ENVC_PROJECT_DIR}:${PYTHONPATH:-}"
 # 溜まるまでログに出ず監視しづらいので常に unbuffered にする。
 export PYTHONUNBUFFERED=1
 
-unset _ENVC_PROJECT_DIR _ENVC_MAMBA_ENV
+unset _ENVC_PROJECT_DIR _ENVC_MAMBA_ENV _ENVC_PYTHON _ENVC_CUDA_HOME

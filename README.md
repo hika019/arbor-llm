@@ -143,19 +143,17 @@ cd arbor-llm
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -U pip wheel setuptools
-pip install torch --index-url https://download.pytorch.org/whl/cu128   # CUDA 13.0
-pip install -r requirements.txt
+pip install -r requirements.txt   # PyTorch 2.15.0+cu134 + CUDA 13.4 build toolchain
 ```
 
-この作業環境にはPython 3.13.15をproject-localにも導入している。既存のCUDA依存を
-持つ`.venv` (Python 3.12)は壊さず、3.13を選ぶ場合だけ次を使う:
+実行時は`source scripts/env.sh`で`.venv`と、その環境のCUDA Toolkitを有効化する。
+`CUDA_HOME`はvenv内の`nvidia/cu13`から自動検出する。
+pip版CUDA Runtimeに`libcudart.so.13`だけが含まれる場合、CUDA拡張のリンクに必要な
+`libcudart.so`を初回のみ作成する:
 
 ```bash
-source scripts/env313.sh
-python3.13 --version
-# 初回のみ:
-python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -r requirements.txt
+source scripts/env.sh
+ln -s libcudart.so.13 "${CUDA_HOME}/lib/libcudart.so"
 ```
 
 Apple SiliconではPyTorchの通常wheelを使用する:
@@ -217,19 +215,24 @@ free -h
 32GB級GPUに加えて十分な CPU RAM と安定した外向きネットワークが必要。小さな環境では
 `--dry-run` で1 stepだけ実行し、必要なら `speed.micro_batch_size` を下げる。
 
-検証済み環境: Python 3.12 / torch 2.11+cu128 / transformers 4.57+ / datasets 4.8
-(RTX 4090, WSL2)。Python 3.13.15ではproject sourceの`compileall`を確認済みで、
-CUDA学習依存は上記手順で別途導入する。`source scripts/env.sh` で venv +
-CUDA アロケータ設定 (expandable_segments) + inductor 設定が入る。
+今回のWSL2検証環境: Python 3.14.4 / PyTorch 2.15.0+cu134 / Triton 3.9.0 /
+transformers 5.17.0 / datasets 4.8.5 / pyarrow 25.0.1（RTX 4090）。
+モデルのGPU検証・新規学習・復元の条件と結果は
+[開発レビュー記録](docs/development_review_20261204.md)を参照する。
+既存環境では再インストールせず、`source scripts/env.sh` で venv、CUDA Toolkit、
+CUDA アロケータ設定 (expandable_segments)、inductor 設定を有効にする。
 
 動的 patching の CUDA extension は初回実行時に `.torch_extensions/` へ JIT build
 される。`scripts/env.sh` が新しすぎる gcc を PATH に入れていても、extension 側は
 見つかれば `gcc-12` / `g++-12` を優先して nvcc に渡す。別 compiler を使う場合は
 `ARBOR_EXT_CC` / `ARBOR_EXT_CXX` を指定する。
-`TORCHINDUCTOR_COMPILE_THREADS` は既定では指定しない。PyTorch が CPU 数から
-compile worker 数を決めるので、この環境では 20 thread になる。メモリ不足で
-compile が落ちる場合だけ、`TORCHINDUCTOR_COMPILE_THREADS=4 source scripts/env.sh`
-のように明示的に下げる。
+`TORCHINDUCTOR_COMPILE_THREADS` は `scripts/env_common.sh` で既定6に設定する。
+メモリ不足で compile が落ちる場合は、sourceする前に上書きする:
+
+```bash
+export TORCHINDUCTOR_COMPILE_THREADS=4
+source scripts/env.sh
+```
 
 ## 学習
 
