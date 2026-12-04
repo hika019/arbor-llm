@@ -9,7 +9,7 @@
 # build:  docker build -t arbor-llm .
 # run:    docker run --gpus all -it -v $(pwd):/workspace/arbor-llm arbor-llm
 
-ARG CUDA_VERSION=12.8.1
+ARG CUDA_VERSION=13.0.1
 ARG UBUNTU_VERSION=24.04
 
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION}
@@ -62,7 +62,7 @@ RUN ${VENV_PATH}/bin/python - <<'PY'
 import torch, datasets, safetensors, transformers
 print("torch:", torch.__version__, torch.version.cuda)
 print("datasets:", datasets.__version__)
-assert torch.version.cuda == "12.8"
+assert torch.version.cuda == "13.0"
 PY
 
 RUN mkdir -p /workspace/arbor-llm \

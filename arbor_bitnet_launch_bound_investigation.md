@@ -3,7 +3,7 @@
 - 作成日: 2026-09-11
 - Codex 再検証・更新: 2026-09-12
 - 対象ブランチ: `feat/packed-ternary-kmajor-layout`
-- GPU: RTX 4090 (sm89), PyTorch 2.11.0+cu128, Triton 3.6.0, CUDA 12.8
+- GPU: RTX 4090 (sm89), PyTorch 2.11.0+cu128, Triton 3.6.0, CUDA 13.0
 - 関連文書:
   - [arbor_packed_ternary_runtime_tuning_design.md](arbor_packed_ternary_runtime_tuning_design.md)
   - [arbor_packed_ternary_runtime_tuning_findings.md](arbor_packed_ternary_runtime_tuning_findings.md)

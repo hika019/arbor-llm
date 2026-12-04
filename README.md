@@ -143,7 +143,7 @@ cd arbor-llm
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -U pip wheel setuptools
-pip install torch --index-url https://download.pytorch.org/whl/cu128   # CUDA 12.8
+pip install torch --index-url https://download.pytorch.org/whl/cu128   # CUDA 13.0
 pip install -r requirements.txt
 ```
 

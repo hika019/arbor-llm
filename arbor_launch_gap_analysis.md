@@ -69,7 +69,7 @@ GPU: NVIDIA GeForce RTX 4090
 | triton_per_fused__to_copy_abs_amax_clamp_min_div_view_18 | 1280.0 | 1.119 | 1.539 | unknown | - |
 | triton_per_fused__to_copy_amax_clamp_min_div_maximum_mul_neg_30 | 2560.0 | 1.283 | 3.279 | unknown | - |
 | triton_poi_fused__unsafe_view_add_cat_clone_mul_neg_select_slice_backward_transpose_view_11 | 96.0 | 217.458 | 21.798 | unknown | - |
-| triton_poi_fused__unsafe_view_add_cat_clone_mul_neg_select_slice_backward_transpose_view_30 | 640.0 | 17.960 | 12.852 | unknown | - |
+| triton_poi_fused__unsafe_view_add_cat_clone_mul_neg_select_slice_backward_transpose_view_30 | 640.0 | 17.960 | 13.052 | unknown | - |
 | triton_poi_fused_add_cat_mul_threshold_backward_22 | 640.0 | 32.465 | 22.567 | unknown | - |
 | triton_poi_fused_add_cat_mul_threshold_backward_6 | 96.0 | 392.351 | 41.474 | unknown | - |
 | triton_poi_fused_add_mul_slice_split_with_sizes_stack_sub_transpose_view_14 | 640.0 | 3.782 | 2.417 | unknown | - |
@@ -85,7 +85,7 @@ GPU: NVIDIA GeForce RTX 4090
 | triton_red_fused__fused_rms_norm_add_view_20 | 1216.0 | 6.513 | 9.704 | unknown | RMSNorm+A8 quant |
 | triton_red_fused__fused_rms_norm_mul_relu_split_with_sizes_view_5 | 96.0 | 331.925 | 34.650 | unknown | RMSNorm+A8 quant |
 | triton_red_fused_abs_add_amax_cat_mul_threshold_backward_view_7 | 96.0 | 215.055 | 23.847 | unknown | - |
-| triton_red_fused_abs_amax_view_12 | 96.0 | 112.100 | 12.807 | unknown | - |
+| triton_red_fused_abs_amax_view_12 | 96.0 | 112.100 | 13.007 | unknown | - |
 | triton_red_fused_amax_amin_31 | 1920.0 | 4.638 | 10.409 | unknown | - |
 | triton_tem_fused__fused_rms_norm__fused_rms_norm_backward__unsafe_view_clone_flex_attention_backward_transpose_view_29 | 640.0 | 201.998 | 136.350 | unknown | RMSNorm+A8 quant |
 | triton_tem_fused_add_flex_attention_mul_slice_split_with_sizes_stack_sub_transpose_view_16 | 640.0 | 34.143 | 23.443 | unknown | - |

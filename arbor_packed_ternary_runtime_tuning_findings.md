@@ -41,7 +41,7 @@ runtime autotune のデータモデル、候補生成、fingerprint 付き cache
 - `legacy_custom_op` は`dot_current`と旧shape heuristicを保ったまま、実行境界だけを`custom_op`にするB1用経路である。
 - `legacy_raw` は旧 `dot_current` shape heuristic を raw Triton で再現する基準経路である。実学習受け入れ完了までは `dot_current + legacy_raw + tuning=off` を config と省略時の既定値にした。
 - benchmark の `--boundary-ab` は同一 process/input/backend/layout/tile で raw と現行 custom op を比較する。`--compile-boundary-ab` は両方を `torch.compile(fullgraph=True)` 下でも比較する。
-- `scripts/env.sh` が選ぶ現在の環境は Python `3.12.3`、PyTorch `2.11.0+cu128`、CUDA build `12.8`、Triton `3.6.0` である。
+- `scripts/env.sh` が選ぶ現在の環境は Python `3.12.3`、PyTorch `2.11.0+cu128`、CUDA build `13.0`、Triton `3.6.0` である。
 
 ### 1.2 検証済みの correctness
 
@@ -248,7 +248,7 @@ forward と dX は shape が違うだけという現設計の原則は維持で�
 - **第二選択: CUTLASS/CuTe DSL。** 大規模な kernel rewrite と toolchain 更新を許容し、Triton で到達できない tensor-core pipeline、persistent scheduling、epilogue fusion を狙う場合に評価する。
 - **CUDA Graphs:** kernel/API overhead が支配的と確認された後の段階で評価する。現在は `grad_accum_steps>1` と cudagraph mode の既知の correctness 問題があり、第一修正にはできない。
 
-CUTLASS DSL 4.4 の公式要件は CUDA Toolkit `12.9` または `13.3` と対応 driver であり、現在の PyTorch CUDA build `12.8` からは環境変更になる。また一般的な GEMM profiler/autotuner が、そのまま 2-bit packed ternary decode を MMA 前に行う Arbor kernel の代替になるわけではない。採用判断には小規模 prototype が必要である。
+CUTLASS DSL 4.4 の公式要件は CUDA Toolkit `12.9` または `13.3` と対応 driver であり、現在の PyTorch CUDA build `13.0` からは環境変更になる。また一般的な GEMM profiler/autotuner が、そのまま 2-bit packed ternary decode を MMA 前に行う Arbor kernel の代替になるわけではない。採用判断には小規模 prototype が必要である。
 
 ## 5. 周辺技術調査
 
