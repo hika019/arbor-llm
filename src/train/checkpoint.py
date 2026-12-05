@@ -318,6 +318,16 @@ class CheckpointManager:
             if link.is_symlink() or link.is_file():
                 protected.add(resolve_checkpoint_reference(link))
         protected.update(p.resolve() for p in steps[-self.keep_last_k :])
+        for path in steps:
+            metadata = path / "meta.json"
+            if metadata.is_file():
+                try:
+                    data = json.loads(metadata.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    protected.add(path.resolve())
+                    continue
+                if data.get("extra", {}).get("raw_byte_milestones_at_step"):
+                    protected.add(path.resolve())
         # Long-term keeps: every N steps.
         if self.keep_every_n_steps:
             for p in steps:

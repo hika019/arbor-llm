@@ -369,6 +369,8 @@ def parse_args() -> argparse.Namespace:
              "(optimizer/scheduler/dataloader は初期化。長コンテキスト拡張などの continued pretraining 用)",
     )
     p.add_argument("--dry-run", action="store_true", help="1 step だけ走らせて即終了")
+    p.add_argument("--stop-after-raw-bytes", type=int,
+                   help="Stop at cumulative raw-byte targets without changing the LR schedule (research stages)")
     p.add_argument(
         "--benchmark-steps",
         type=int,
@@ -1644,7 +1646,14 @@ def main() -> int:
     # batch size warmup: accum が定常値未満の区間は lr を √(accum/final) 倍する
     accum_schedule = GradAccumSchedule.from_speed_cfg(cfg["speed"])
     total_bytes, total_steps = training_length(cfg["optim"])
-    consumed = {"bytes": 0}
+    raw_milestones = sorted(int(n) for n in cfg["checkpoint"].get("raw_byte_milestones", []))
+    if any(n <= 0 for n in raw_milestones) or (args.stop_after_raw_bytes is not None and args.stop_after_raw_bytes <= 0):
+        raise ValueError("raw-byte budgets and milestones must be positive")
+    track_raw_bytes = benchmark_mode or bool(raw_milestones) or args.stop_after_raw_bytes is not None
+    consumed = {"bytes": 0, "raw_byte_targets": 0}
+    track_source_raw = track_raw_bytes and not benchmark_mode and arch == "byte_lm"
+    source_count = len(data_cfg.get("sources") or [data_cfg.get("source")])
+    source_raw_counters = torch.zeros(source_count, 2, dtype=torch.int64, device=device)
     scheduler = build_scheduler(
         optimizer,
         cfg["optim"],
@@ -1751,6 +1760,19 @@ def main() -> int:
             consumed["bytes"] = int(meta.extra["consumed_bytes"])
         elif total_bytes:
             raise SystemExit("[train] ERROR: checkpoint に consumed_bytes が無く optim.total_bytes の進行を復元できない")
+        if track_raw_bytes and not benchmark_mode:
+            saved_raw_count = meta.extra.get("consumed_raw_byte_targets")
+            if saved_raw_count is None:
+                raise ValueError("raw-byte research resume requires a checkpoint with cumulative raw target counts")
+            consumed["raw_byte_targets"] = int(saved_raw_count)
+            if track_source_raw:
+                saved_source_counts = meta.extra.get("source_raw_counters")
+                if saved_source_counts is None:
+                    raise ValueError("raw-byte source accounting is missing from resume checkpoint")
+                restored_counts = torch.tensor(saved_source_counts, dtype=torch.int64, device=device)
+                if restored_counts.shape != source_raw_counters.shape:
+                    raise ValueError("raw-byte source accounting shape differs on resume")
+                source_raw_counters.copy_(restored_counts)
         pending_prefetch_batch = None
         pending_cpu_batches = None
         pending_packer_state = None
@@ -2001,6 +2023,10 @@ def main() -> int:
             "validation": validation_results,
             "validation_status": validation_status,
             "consumed_bytes": consumed["bytes"],
+            "consumed_raw_byte_targets": consumed["raw_byte_targets"] if track_raw_bytes else None,
+            "raw_byte_milestones_at_step": milestones_this_step,
+            "source_raw_counters": source_raw_counters.cpu().tolist() if track_source_raw else None,
+            "source_raw_counter_columns": ["consumed_input_raw_bytes", "valid_raw_byte_targets"],
         }
         if packed_tune_payload is not None:
             extra["packed_ternary_tuning"] = packed_tune_payload
@@ -2058,6 +2084,7 @@ def main() -> int:
     best_improved_tensor = torch.tensor(False, device=device)
     interval_t0 = time.perf_counter()
     interval_bytes = 0
+    interval_raw_targets: torch.Tensor | None = None
     interval_patches = 0
     interval_rows = 0
     interval_short_rows = 0
@@ -2224,6 +2251,8 @@ def main() -> int:
     first_step_t0 = time.perf_counter()
     data_iter = make_data_iter()
     def training_done() -> bool:
+        if args.stop_after_raw_bytes is not None and consumed["raw_byte_targets"] >= args.stop_after_raw_bytes:
+            return True
         if total_steps is not None:
             return global_step >= total_steps
         return consumed["bytes"] >= total_bytes
@@ -2268,6 +2297,9 @@ def main() -> int:
                 torch.cuda.nvtx.range_push("arbor.step")
             step_t0 = time.perf_counter()
             bytes_this_step = 0
+            raw_targets_this_step = None
+            raw_milestone_crossed = False
+            milestones_this_step = []
             grad_accum = accum_schedule.accum_at(global_step)
             # step 内で共通の固定分母 (枠の長さが micro-batch ごとに違っても同じ) で backward し、
             # optimizer の前に有効 label 数で補正する (全 byte を等重みに)
@@ -2361,6 +2393,21 @@ def main() -> int:
                 loss_denom = grad_accum * loss_unit
                 n_valid = (labels != -100).sum()
                 valid_labels = n_valid if valid_labels is None else valid_labels + n_valid
+                if track_raw_bytes:
+                    raw_mask = (labels >= 4) & (labels < 260)
+                    raw_targets = raw_mask.sum()
+                    if track_source_raw:
+                        source_index = batch.get("source_id")
+                        if source_index is None:
+                            source_index = torch.zeros(inputs.size(0), device=device, dtype=torch.long)
+                        else:
+                            source_index = source_index.to(device=device, dtype=torch.long)
+                        source_raw_counters[:, 0].scatter_add_(0, source_index, ((inputs >= 4) & (inputs < 260)).sum(1))
+                        source_raw_counters[:, 1].scatter_add_(0, source_index, raw_mask.sum(1))
+                    raw_targets_this_step = raw_targets if raw_targets_this_step is None else raw_targets_this_step + raw_targets
+                    interval_raw_targets = (
+                        raw_targets if interval_raw_targets is None else interval_raw_targets + raw_targets
+                    )
                 if global_step == 0:
                     timing_mark(f"step0_micro{micro}_before_backward", device)
                 bwd_start = start_gpu_section("backward")
@@ -2390,6 +2437,11 @@ def main() -> int:
             accum_loss_tensor = accum_loss_tensor * grad_scale
             scale_and_clip_grads_(model.parameters(), grad_scale, cfg["optim"].get("grad_clip"))
             consumed["bytes"] += bytes_this_step
+            if raw_targets_this_step is not None:
+                before_raw = consumed["raw_byte_targets"]
+                consumed["raw_byte_targets"] += int(raw_targets_this_step.cpu())
+                milestones_this_step = [n for n in raw_milestones if before_raw < n <= consumed["raw_byte_targets"]]
+                raw_milestone_crossed = bool(milestones_this_step)
             if fused_grad_accum:
                 verify_fused_grad_accum_buffers(base_model)
             opt_start = start_gpu_section("optimizer")
@@ -2497,6 +2549,7 @@ def main() -> int:
             stop_now = stop.requested
             should_save = not benchmark_mode and (
                 global_step % save_every == 0
+                or raw_milestone_crossed
                 or stop_now
                 or training_done()
             )
@@ -2515,6 +2568,7 @@ def main() -> int:
                 cur_lr = scheduler.get_last_lr()[0]
                 section_ms = collect_section_ms()
                 interval_dt = max(time.perf_counter() - interval_t0, 1e-9)
+                raw_target_count = int(interval_raw_targets.cpu()) if interval_raw_targets is not None else None
                 cur_bytes_s = interval_bytes / interval_dt
                 cur_patches_s = interval_patches / interval_dt
                 bytes_per_patch = interval_bytes / interval_patches if interval_patches else 0.0
@@ -2592,6 +2646,14 @@ def main() -> int:
                         "lr": cur_lr,
                         "grad_accum": int(grad_accum),
                         "bytes_s": round(cur_bytes_s),
+                        "interval_seconds": interval_dt,
+                        "interval_steps": interval_steps,
+                        "raw_byte_targets": raw_target_count,
+                        "consumed_raw_byte_targets": consumed["raw_byte_targets"] if track_raw_bytes else None,
+                        "source_raw_counters": source_raw_counters.cpu().tolist() if track_source_raw else None,
+                        "raw_byte_targets_s": raw_target_count / interval_dt if raw_target_count is not None else None,
+                        "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated() if device.type == "cuda" else None,
+                        "cuda_peak_reserved_bytes": torch.cuda.max_memory_reserved() if device.type == "cuda" else None,
                         "patches_s": round(cur_patches_s),
                         "bytes_per_patch": round(bytes_per_patch, 6),
                         "patches_per_seq": round(patches_per_seq, 6),
@@ -2614,6 +2676,7 @@ def main() -> int:
                     }) + "\n")
                 interval_t0 = time.perf_counter()
                 interval_bytes = 0
+                interval_raw_targets = None
                 interval_steps = 0
                 interval_patches = 0
                 interval_rows = 0
@@ -2772,6 +2835,8 @@ def main() -> int:
                 break
 
         except StopIteration:
+            if not data_cfg.get("repeat_on_exhaustion", True):
+                raise RuntimeError("Research corpus exhausted before its raw-byte budget; refusing to repeat data")
             data_iter = make_data_iter()
             continue
 

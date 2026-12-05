@@ -1,0 +1,18 @@
+{
+  "status": "verified",
+  "old_manifest_sha256": "ba5348279fa7f6d92785ec26dc5a47f8aabc188d3d6065051fb707274967bc52",
+  "new_manifest_sha256": "c2518e18b959b2d96432e8f67b20021f78c6d5758903f64694b1289661762701",
+  "new_unique_train_documents": 1337514,
+  "new_unique_train_bytes": 2225444633,
+  "lost_previous_documents": 0,
+  "changed_previous_roles": 0,
+  "identical_heldout_file_count": 58,
+  "old_train_bytes": 1166828134,
+  "note": "New-stage database contains all old identities unchanged plus only new train identities. New train bytes match the snapshot manifest; copied held-out files were rehashed.",
+  "reazonspeech_raw_preparation": {
+    "url": "https://corpus.reazon-research.org/reazonspeech-v2/tsv/all.tsv",
+    "bytes": 2138723608,
+    "sha256": "47feaa21ea4cd50f3a8d27f5aa7a101c82d7582cb9dc04fca1e14c68172db1f5",
+    "transformation": "existing build_reazonspeech_v2_text: 30 utterances joined by newline per document; parquet contents pinned separately"
+  }
+}

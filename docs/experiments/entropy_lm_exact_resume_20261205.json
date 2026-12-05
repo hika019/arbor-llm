@@ -1,0 +1,28 @@
+{
+  "continuous": "/mnt/d/develop/arbor-llm/logs/entropy_lm_research/phase1_runs_20261205/exact_resume_control/continuous",
+  "resumed": "/mnt/d/develop/arbor-llm/logs/entropy_lm_research/phase1_runs_20261205/exact_resume_control/resumed",
+  "split": 9,
+  "final_step": 16,
+  "batch_count": 16,
+  "resumed_batch_count": 7,
+  "batch_tensors_equal": true,
+  "gradient_tensors": "Not recorded; compares per-parameter norms and sampled parameter updates",
+  "learning_rates_equal": true,
+  "parameter_grad_norms_equal": true,
+  "sampled_update_norms_equal": true,
+  "weight_elements": 82993920,
+  "unequal_weight_tensors": [],
+  "weights_bitwise_equal": true,
+  "weight_relative_l2": 0.0,
+  "consumed_bytes": [
+    16384,
+    16384
+  ],
+  "saved_at_utc": [
+    "2026-12-05T05:39:39.678560+00:00",
+    "2026-12-05T05:40:48.431258+00:00"
+  ],
+  "scope_verified": true,
+  "raw_target_counts_equal": true,
+  "source_raw_counters_equal": true
+}

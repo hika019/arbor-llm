@@ -1001,7 +1001,7 @@ class ByteLM(nn.Module):
         return ((k_pos <= q_pos) & (q_pos - k_pos < win) & ok).unsqueeze(1)
 
     @torch.no_grad()
-    def boundary_entropy_stream(
+    def _hidden_stream(
         self, input_ids: torch.Tensor, k_ctx: torch.Tensor, v_ctx: torch.Tensor, ctx_valid: torch.Tensor,
         lengths: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
@@ -1026,9 +1026,20 @@ class ByteLM(nn.Module):
             ks.append(k)
             vs.append(v)
         x = self.norm(x)
+        return x, torch.stack(ks), torch.stack(vs)
+
+    @torch.no_grad()
+    def logits_stream(self, input_ids, k_ctx, v_ctx, ctx_valid, lengths):
+        """Full 260-way next-token logits with the existing continuous KV context."""
+        x, k, v = self._hidden_stream(input_ids, k_ctx, v_ctx, ctx_valid, lengths)
+        return self.head(x), k, v
+
+    @torch.no_grad()
+    def boundary_entropy_stream(self, input_ids, k_ctx, v_ctx, ctx_valid, lengths):
+        x, k, v = self._hidden_stream(input_ids, k_ctx, v_ctx, ctx_valid, lengths)
         logp = F.log_softmax(self.head(x).float(), dim=-1)
         ent = -(logp.exp() * logp).sum(-1)
-        return ent, self.char_rest_from_hidden(x), torch.stack(ks), torch.stack(vs)
+        return ent, self.char_rest_from_hidden(x), k, v
 
     @torch.no_grad()
     def next_byte_entropy(self, input_ids: torch.Tensor) -> torch.Tensor:

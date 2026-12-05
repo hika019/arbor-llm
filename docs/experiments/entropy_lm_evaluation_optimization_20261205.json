@@ -1,0 +1,99 @@
+{
+  "status": "measured",
+  "checkpoint_weight_sha256": "2581bd3ddde77518774a185d376d627117a53ff7eaf51be8587df71189132ba9",
+  "purpose": "Evaluate identical saved weights and held-out identities; no training or entropy threshold change",
+  "domains": [
+    {
+      "domain": "source_00",
+      "raw_targets": 1102670,
+      "old_seconds": 72.85926581199601,
+      "new_seconds": 6.556292280001799,
+      "bpb_delta": 1.04398762972302e-05,
+      "ece_delta": -1.7998247154996094e-05
+    },
+    {
+      "domain": "source_01",
+      "raw_targets": 1094146,
+      "old_seconds": 74.6107552579997,
+      "new_seconds": 6.870902326001669,
+      "bpb_delta": -2.434492448544212e-05,
+      "ece_delta": 3.016340788755678e-05
+    },
+    {
+      "domain": "source_02",
+      "raw_targets": 1109271,
+      "old_seconds": 63.893203902000096,
+      "new_seconds": 6.563809316001425,
+      "bpb_delta": -2.680424058354447e-05,
+      "ece_delta": -0.0003561171589798809
+    },
+    {
+      "domain": "source_03",
+      "raw_targets": 1159700,
+      "old_seconds": 73.06293150899728,
+      "new_seconds": 7.151359041003161,
+      "bpb_delta": 2.688130759320728e-06,
+      "ece_delta": -4.225610604813301e-06
+    },
+    {
+      "domain": "source_04",
+      "raw_targets": 1106166,
+      "old_seconds": 68.69529083499947,
+      "new_seconds": 6.639467419998255,
+      "bpb_delta": 4.122983881860165e-06,
+      "ece_delta": 1.713588767376928e-05
+    },
+    {
+      "domain": "source_05",
+      "raw_targets": 1099356,
+      "old_seconds": 76.9915689240006,
+      "new_seconds": 6.473817317993962,
+      "bpb_delta": -4.373060610074475e-06,
+      "ece_delta": 5.527651344178208e-06
+    },
+    {
+      "domain": "source_06",
+      "raw_targets": 1098546,
+      "old_seconds": 75.49066175799817,
+      "new_seconds": 6.44692887400015,
+      "bpb_delta": 1.9305812084535745e-05,
+      "ece_delta": -2.321172062619281e-05
+    },
+    {
+      "domain": "source_07",
+      "raw_targets": 1100003,
+      "old_seconds": 75.04388994800684,
+      "new_seconds": 6.526372173000709,
+      "bpb_delta": 2.5439121989156988e-05,
+      "ece_delta": -1.981852379295823e-05
+    },
+    {
+      "domain": "source_08",
+      "raw_targets": 1099583,
+      "old_seconds": 74.83769031400152,
+      "new_seconds": 6.393733131000772,
+      "bpb_delta": -8.563085771129408e-06,
+      "ece_delta": 4.158173034150836e-05
+    }
+  ],
+  "aggregate_timed_speed_ratio": 10.993890875124329,
+  "maximum_abs_bpb_delta": 2.680424058354447e-05,
+  "maximum_abs_ece_delta": 0.0003561171589798809,
+  "changes": [
+    "Compute 260-way primitives once per chunk and reuse across categories",
+    "One bulk device-to-host transfer per chunk; CPU float64 sufficient-statistic sums",
+    "Chunk 2048 -> 8192 with the same continuous logical context; expected BF16 shape/roundoff differences",
+    "Stable float64 JS calculation"
+  ],
+  "old_source_sha256": {
+    "scripts/evaluate_entropy_research.py": "baa1de864508f72d7ab61ab5dc756f4665da4b3da1bf33cb3a8ea9ab3d9e4e19",
+    "src/eval/entropy_research.py": "c46422af748c0fe965edab327cb71a1f2de8f221f42d2c740aee9d4176afee73",
+    "src/model/arbor.py": "550532925771f2dc4974f63381e56bbd257fdc37b61bb8266836041796b57795"
+  },
+  "new_source_sha256": {
+    "scripts/evaluate_entropy_research.py": "e73157000d5192df4467a2a9b7213e856a9f0e283bb56cc3b52001ea9d491866",
+    "src/eval/entropy_research.py": "07bedd91e6bbe272d1ab5368f6ef76213b7e544dd22e73db1febe721c6b1bc70",
+    "src/model/arbor.py": "550532925771f2dc4974f63381e56bbd257fdc37b61bb8266836041796b57795"
+  },
+  "policy": "Old incomplete output preserved and excluded from model selection; all quality curves use v2 with chunk8192"
+}

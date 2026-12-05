@@ -12,6 +12,7 @@ from __future__ import annotations
 import mmap
 import copy
 import hashlib
+import json
 import os
 import itertools
 import random
@@ -265,10 +266,37 @@ class ByteStreamDataset(IterableDataset):
             else:
                 import re
                 specs = self.sources or [{"revision": self.revision}]
-                if any(not re.fullmatch(r"[0-9a-fA-F]{40}", s.get("revision") or "") for s in specs):
-                    raise ValueError("exact resume requires immutable 40-hex dataset revisions for every source")
-                if any(s.get("data_files") or s.get("prepare") for s in specs):
-                    raise ValueError("exact resume requires repository snapshots or file: data; external data_files are not fingerprinted")
+                for spec in specs:
+                    if spec.get("local_manifest"):
+                        manifest_path = Path(spec["local_manifest"]).resolve()
+                        content = manifest_path.read_bytes()
+                        if hashlib.sha256(content).hexdigest() != spec.get("local_manifest_sha256"):
+                            raise ValueError("local snapshot manifest hash mismatch")
+                        manifest = json.loads(content)
+                        if manifest.get("status") != "ready" or not manifest.get("files"):
+                            raise ValueError("local snapshot must be complete")
+                        declared = spec.get("data_files")
+                        if spec.get("path") != "parquet" or not isinstance(declared, dict):
+                            raise ValueError("local snapshots require explicit parquet split files")
+                        if any(not isinstance(paths, list) or not paths for paths in declared.values()):
+                            raise ValueError("snapshot split files must be nonempty lists")
+                        actual = {split: {Path(p).resolve() for p in paths} for split, paths in declared.items()}
+                        expected = {}
+                        for item in manifest["files"]:
+                            path = (manifest_path.parent / item["path"]).resolve()
+                            if not path.is_relative_to(manifest_path.parent):
+                                raise ValueError("snapshot file escapes manifest directory")
+                            with path.open("rb") as stream:
+                                if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+                                    raise ValueError(f"local snapshot file hash mismatch: {path}")
+                            expected.setdefault(item["split"], set()).add(path)
+                        if actual != expected or spec.get("prepare"):
+                            raise ValueError("local snapshot file set mismatch")
+                    else:
+                        if not re.fullmatch(r"[0-9a-fA-F]{40}", spec.get("revision") or ""):
+                            raise ValueError("exact resume requires immutable 40-hex dataset revisions for every source")
+                        if spec.get("data_files") or spec.get("prepare"):
+                            raise ValueError("exact resume requires repository snapshots or file: data; external data_files are not fingerprinted")
 
     # --- state_dict: 学習ループから保存/復元される -----------------------
     def state_dict(self) -> dict[str, Any]:
