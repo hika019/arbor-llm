@@ -1,7 +1,9 @@
 # Entropy LM研究の全スコープ実行状況
 
-ユーザーの全スコープ実行指示に基づいて着手し、2026-12-05の追加指示により中断した。
-学習・評価の実行プロセスは停止済み。再開位置は `paused_state.md`。
+ユーザーの全スコープ実行指示に基づいて着手し、2026-12-05に一時中断した後、再開指示を受けた。
+2026-12-05 20:17 JST時点で38Mはstep53から全状態を復元して1GB学習完了、19M/38Mの4時点v2評価も完了。
+41Mが学習中（集計時step800、209,432,309 raw targets）。55M/83Mは品質本走待ち。
+過去の中断位置は `paused_state.md`、現在の指標・byte予算の定義は `evaluation_protocol.md`。
 以下は途中状態であり、研究完了・最終選定の宣言ではない。
 
 | 計画の範囲 | 状態 | 根拠・成果物 |
@@ -14,11 +16,11 @@
 | Dataset revision・内容固定 | 完了 | 外部28ソースはimmutable commit、ReazonSpeechは既存変換処理で生成して各ファイルSHA256保存 |
 | 全ソースのTrain/Validation/Test分離 | Phase 1分を作成済み | 現行configは29ソース。ユニークtrain 1,166,828,134 bytes。各ソースValidation/Test約1.1MBずつ |
 | 文書重複検査 | 完全一致検査済み | 全ソース・全split共通BLAKE2b-128/SQLite primary key。fuzzy/部分文書重複の保証ではない |
-| Phase 1の5モデル各1GB | 中断 | 19Mは1GB学習と4 checkpoint評価が完了。38Mは53stepで安全保存。41/55/83Mの品質本走は未開始 |
+| Phase 1の5モデル各1GB | 2/5候補が学習・評価完了 | 19Mは再学習なしでv2再評価済み。38Mも1GB学習とv2評価完了。41Mが学習中。全候補完了までPhase 2候補は選ばない |
 | raw-byte milestone / データ消費監査 | 実装・テスト済み | raw-byte targetで段階停止。milestone checkpointをpruneから保護。source別input raw bytes/valid targetsを保存 |
 | Phase 2 3/6/13.1072GB | 3GB向けデータ準備済み・品質結果待ち | 前段階と重複しない新規2,225,444,633 bytesを確保。候補はValidationの曲線・校正・実測費用から暫定選定 |
 | Phase 3 / 3 seed再現性 | 未実施 | 収束結果に応じ26.2144/52.4288GBを判断。最終候補の3 seed確認は省略しない |
-| BPB/accuracy/Brier/Calibration | 19Mの4時点を実測済み | 各点で29ドメイン・32,326,261 raw targets。残り候補は未評価 |
+| BPB/accuracy/Brier/Calibration | 19M/38Mの各4時点をv2実測済み | Full-distribution/Raw-conditional/Patchingを分離。各点で29ドメイン・32,326,261 raw targets。残り3候補は未評価 |
 | UTF-8位置・prefix continuation support | 評価器実装・テスト済み、実モデル結果待ち | 事後byte位置カテゴリとprefixだけで決まる有効continuation集合を区別 |
 | 精度・checkpoint間分布/境界差 | 評価器実装・テスト済み、実モデル結果待ち | JS、entropy誤差、境界P/R/F1/Jaccard、追加・消失、閾値近傍/遠方を分離 |
 | Full/Streaming/Cached・因果性 | 小型fixture検証済み、各学習checkpointの実測待ち | 新規stream logits経路のfull parity/causality test成功。評価器で実held-out prefixを再検証する |

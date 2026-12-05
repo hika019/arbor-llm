@@ -1,4 +1,4 @@
-"""Entropy LM research statistics; entropy always uses the full 260-way distribution."""
+"""Versioned Entropy LM statistics; patching keeps its full 260-way entropy."""
 from __future__ import annotations
 
 import math
@@ -6,6 +6,50 @@ import unicodedata
 
 import numpy as np
 import torch
+
+EVALUATION_VERSION = "arbor.entropy_evaluation.v2"
+CALIBRATION_DEFINITIONS = {
+    "full_distribution": "v1: H(q260), -ln q260(y); all unmasked vocabulary targets including special tokens",
+    "raw_conditional": "v1: H(q_raw256), -ln q_raw256(y); raw targets only; q_raw=q260/sum(raw mass)",
+    "patching": "v1 (legacy ECE-H): H(q260), -ln q260(y); raw targets only; diagnostic, not matched-support calibration",
+}
+
+
+@torch.no_grad()
+def raw_conditional_statistics(logp, labels):
+    # log_softmax on raw logits is stable even when the total raw mass is tiny.
+    raw_logp = logp[:, 4:].log_softmax(-1)
+    targets = (labels.reshape(-1)-4).clamp(0, 255)
+    return torch.stack((-(raw_logp.exp()*raw_logp).sum(-1),
+                        -raw_logp.gather(1, targets[:, None]).squeeze(1)))
+
+
+class CalibrationAccumulator:
+    """Three explicit populations, with legacy bins and threshold conventions."""
+    def __init__(self):
+        self.metrics = {name: PredictionAccumulator() for name in CALIBRATION_DEFINITIONS}
+
+    def update_numpy(self, primary, conditional, labels):
+        labels = np.asarray(labels).reshape(-1)
+        valid = (labels >= 0) & (labels < 260)
+        # Reuse only binning/sums; synthetic raw labels select the full population.
+        full_labels = np.where(valid, 4, -100)
+        self.metrics["full_distribution"].update_numpy(primary, full_labels)
+        self.metrics["patching"].update_numpy(primary, labels)
+        padded = np.zeros_like(primary)
+        padded[:2] = conditional
+        self.metrics["raw_conditional"].update_numpy(padded, labels)
+
+    def finalize(self):
+        result = {}
+        for name, accumulator in self.metrics.items():
+            stats = accumulator.finalize()
+            result[name] = {key: stats[key] for key in (
+                "count", "bins", "threshold_bins", "minimum_bin_count", "threshold_ece_h", "threshold_sufficient")}
+            for key in ("entropy_mean", "nll_mean", "signed_calibration_error", "ece_h"):
+                result[name][key] = stats.get(key)
+            result[name]["definition"] = CALIBRATION_DEFINITIONS[name]
+        return result
 
 
 @torch.no_grad()

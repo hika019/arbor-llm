@@ -13,7 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.make_entropy_size_configs import SIZES
-from src.eval.entropy_research import paired_document_bpb_ci
+from src.eval.entropy_research import paired_document_bpb_ci, EVALUATION_VERSION
 
 
 def shortlist(records):
@@ -51,8 +51,10 @@ def main(args):
     for label in SIZES:
         folder = args.runs / "runs" / label
         curves = []
-        for path in folder.glob("step_*.validation.json"):
+        for path in folder.glob("step_*.validation.v2.json"):
             evaluation = json.loads(path.read_text())
+            if evaluation.get("evaluation_version") != EVALUATION_VERSION:
+                raise ValueError("Selection requires the common v2 evaluation protocol")
             if evaluation.get("status") != "complete" or evaluation.get("split") != "validation":
                 raise ValueError(f"Selection requires complete validation, never test: {path}")
             fingerprint = evaluation["heldout_identity_sha256"]
@@ -69,16 +71,20 @@ def main(args):
         endpoint = curves[-1][1]
         endpoints[label] = endpoint
         cost = json.loads((folder / "inference_cost.json").read_text())
-        calibration = endpoint["aggregate"]
-        domain_ece_max = max(d["metrics"]["ece_h"] for d in endpoint["domains"].values())
-        calibration_ready = (calibration["ece_h"] <= .1 and calibration["threshold_sufficient"]
-                             and calibration["threshold_ece_h"] is not None and calibration["threshold_ece_h"] <= .1
-                             and domain_ece_max <= .2)
+        calibration = endpoint["calibration"]["patching"]
+        domain_ece_max = max(d["calibration"]["patching"]["ece_h"] for d in endpoint["domains"].values())
+        # Require matched-support calibration as well as the legacy patching diagnostic.
+        calibration_ready = all(
+            values["ece_h"] <= .1 and values["threshold_sufficient"]
+            and values["threshold_ece_h"] is not None and values["threshold_ece_h"] <= .1
+            and max(d["calibration"][name]["ece_h"] for d in endpoint["domains"].values()) <= .2
+            for name, values in endpoint["calibration"].items())
         candidates.append(dict(model=label, raw_targets=curves[-1][0],
             bpb=endpoint["aggregate"]["raw_byte_bpb"], parameters=cost["parameters"],
             ece_h=calibration["ece_h"], threshold_ece_h=calibration["threshold_ece_h"],
             threshold_sufficient=calibration["threshold_sufficient"], major_domain_ece_max=domain_ece_max,
             calibration_targets_met=calibration_ready,
+            calibration=endpoint["calibration"], evaluation_version=EVALUATION_VERSION,
             decode_ms=cost["measurements"]["incremental_decode"]["mean_wall_ms"],
             tail_bpb_improvement=earlier[1]["aggregate"]["raw_byte_bpb"]-endpoint["aggregate"]["raw_byte_bpb"],
             learning_curve=[dict(raw_targets=n, bpb=e["aggregate"]["raw_byte_bpb"]) for n, e in curves]))

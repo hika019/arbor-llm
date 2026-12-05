@@ -20,6 +20,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.prepare_entropy_research import digest
+from src.eval.entropy_research import EVALUATION_VERSION
 RUNNER_SOURCE = Path(__file__).read_bytes()
 RUNNER_SHA256 = hashlib.sha256(RUNNER_SOURCE).hexdigest()
 
@@ -101,9 +102,11 @@ def evaluate_saved_stage(folder, snapshot):
         metadata = json.loads((checkpoint / "meta.json").read_text())
         if not metadata.get("extra", {}).get("raw_byte_milestones_at_step"):
             continue
-        evaluation = folder / f"{checkpoint.name}.validation.json"
+        evaluation = folder / f"{checkpoint.name}.validation.v2.json"
         if evaluation.exists():
             result = json.loads(evaluation.read_text())
+            if result.get("evaluation_version") != EVALUATION_VERSION:
+                raise ValueError("Evaluation metric version differs")
             if result.get("status") != "complete" or result.get("split") != "validation":
                 raise RuntimeError(f"Preserve/archive the incomplete evaluation before retrying: {evaluation}")
             if result["checkpoint"]["weight_sha256"] != digest(checkpoint / "model.safetensors"):
@@ -152,6 +155,79 @@ def continue_completed_training(output, snapshot, models, raw_targets, resume_ru
         path.write_text(json.dumps(record, indent=2)+"\n")
     if remaining:
         run(output, snapshot, remaining, raw_targets, resume_runs, timeout_hours)
+
+
+def resume_paused_training(output, snapshot, label, raw_targets, timeout_hours):
+    """Resume the same exact loader/state, preserving the original run evidence."""
+    import yaml
+    folder = output / "runs" / label
+    config = output / "configs" / f"{label}.yaml"
+    manifest = folder / "run_manifest.json"
+    record = json.loads(manifest.read_text())
+    if record["status"] != "paused_by_user":
+        raise ValueError("Explicit resume requires paused_by_user status")
+    if digest(config) != record["config_sha256"]:
+        raise ValueError("Paused configuration changed")
+    if digest(folder / "latest/model.safetensors") != record["checkpoint_sha256"]:
+        raise ValueError("Paused weights changed")
+    before = json.loads((folder / "latest/meta.json").read_text())
+    if before["extra"]["consumed_raw_byte_targets"] >= raw_targets:
+        raise ValueError("Paused run already reached requested stage")
+    session = folder / time.strftime("resume_%Y%m%dT%H%M%SZ", time.gmtime())
+    session.mkdir(exist_ok=False)
+    shutil.copyfile(manifest, session / "previous_run_manifest.json")
+    # The ordinary keep_last_k policy may prune step53 later. Preserve the
+    # pre-existing paused checkpoint outside the active run's pruning namespace.
+    shutil.copytree((folder / "latest").resolve(), session / "paused_checkpoint")
+    provenance = dict(config_sha256=digest(config), source_sha256={str(p.relative_to(ROOT)): digest(p)
+        for p in sorted(ROOT.glob("src/**/*.py"))}, resumed_global_step=before["global_step"],
+        resumed_raw_targets=before["extra"]["consumed_raw_byte_targets"],
+        previous_checkpoint_sha256=record["checkpoint_sha256"],
+        state_policy="restore model, optimizer, scheduler, RNG and exact dataloader/prefetch state; no LR rebase",
+        git_sha=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        git_status=subprocess.check_output(["git", "status", "--short"], cwd=ROOT, text=True))
+    archive_run_sources(session, provenance, config)
+    command = [sys.executable, "-u", "-m", "src.train.train", "--config", str(config),
+               "--resume", str(folder / "latest"), "--stop-after-raw-bytes", str(raw_targets)]
+    provenance["command"] = command
+    (session / "provenance.json").write_text(json.dumps(provenance, indent=2)+"\n")
+    record.update(status="running", resume_session=str(session))
+    manifest.write_text(json.dumps(record, indent=2)+"\n")
+    started = time.monotonic()
+    with (session / "training_stdout.log").open("x") as log:
+        process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            code = process.wait(timeout=timeout_hours*3600)
+        except subprocess.TimeoutExpired:
+            process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            code = 124
+    provenance.update(exit_code=code, active_elapsed_seconds=time.monotonic()-started)
+    (session / "provenance.json").write_text(json.dumps(provenance, indent=2)+"\n")
+    record.update(status="trained" if code == 0 else "failed", exit_code=code,
+                  resume_active_elapsed_seconds=provenance["active_elapsed_seconds"])
+    manifest.write_text(json.dumps(record, indent=2)+"\n")
+    if code:
+        raise RuntimeError(f"Resume failed; inspect {session}")
+    metadata = json.loads((folder / "latest/meta.json").read_text())
+    consumed = metadata["extra"]["consumed_raw_byte_targets"]
+    if consumed < raw_targets:
+        raise RuntimeError("Resumed training ended before raw-byte budget")
+    counts = metadata["extra"]["source_raw_counters"]
+    total_input = sum(row[0] for row in counts)
+    data = json.loads((snapshot / "data_manifest.json").read_text())
+    record.update(consumed_raw_byte_targets=consumed,
+                  checkpoint_sha256=digest(folder / "latest/model.safetensors"),
+                  source_accounting=[dict(index=s["index"], consumed_input_raw_bytes=counts[i][0],
+                      valid_raw_byte_targets=counts[i][1], available_unique_train_bytes=s["raw_bytes"]["train"],
+                      consumed_fraction_of_unique_snapshot=counts[i][0]/s["raw_bytes"]["train"],
+                      actual_input_byte_ratio=counts[i][0]/total_input, maximum_source_epochs=1)
+                      for i, s in enumerate(data["sources"])])
+    manifest.write_text(json.dumps(record, indent=2)+"\n")
 
 
 def run(output, snapshot, models, raw_targets=1_000_000_000, resume_runs=None, timeout_hours=8):
@@ -249,7 +325,7 @@ def run(output, snapshot, models, raw_targets=1_000_000_000, resume_runs=None, t
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "run", "continue"])
+    parser.add_argument("action", choices=["prepare", "run", "continue", "resume-phase1"])
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--models", nargs="+")
@@ -262,6 +338,9 @@ if __name__ == "__main__":
     snapshot, output = args.snapshot.resolve(), args.output.resolve()
     if args.action == "prepare":
         prepare(snapshot, output)
+    elif args.action == "resume-phase1":
+        resume_paused_training(output, snapshot, "medium_38m", args.raw_targets, args.timeout_hours)
+        continue_completed_training(output, snapshot, args.models, args.raw_targets, None, args.timeout_hours)
     elif args.action == "continue":
         continue_completed_training(output, snapshot, args.models, args.raw_targets,
             args.resume_runs.resolve() if args.resume_runs else None, args.timeout_hours)

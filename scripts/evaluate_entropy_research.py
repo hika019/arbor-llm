@@ -23,7 +23,9 @@ from safetensors.torch import load_file
 from scripts.prepare_entropy_research import digest
 from src.eval.entropy_research import (PredictionAccumulator, DistributionComparison,
                                       paired_document_bpb_ci, utf8_annotations,
-                                      prediction_statistics, distribution_statistics)
+                                      prediction_statistics, distribution_statistics,
+                                      CalibrationAccumulator, raw_conditional_statistics,
+                                      EVALUATION_VERSION, CALIBRATION_DEFINITIONS)
 from src.model.arbor import ByteLM
 from src.checkpoint_paths import resolve_checkpoint_reference
 
@@ -159,7 +161,8 @@ def evaluate(args):
     data = json.loads((args.snapshot / "data_manifest.json").read_text())
     if data["status"] != "ready":
         raise ValueError("All source snapshots must be complete for full evaluation")
-    result = dict(status="running", split=args.split, checkpoint=provenance,
+    result = dict(status="running", evaluation_version=EVALUATION_VERSION,
+        calibration_definitions=CALIBRATION_DEFINITIONS, split=args.split, checkpoint=provenance,
         torch=torch.__version__, cuda=torch.version.cuda,
         gpu=torch.cuda.get_device_name(device) if device.type == "cuda" else None,
         fp32_reference_allow_tf32=False,
@@ -174,6 +177,7 @@ def evaluate(args):
         source_sha256={str(p.relative_to(ROOT)): digest(p) for p in [Path(__file__).resolve(), ROOT/'src/eval/entropy_research.py', ROOT/'src/model/arbor.py']})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     total = PredictionAccumulator()
+    total_calibration = CalibrationAccumulator()
     physical_limit = getattr(args, "physical_max_bytes", 8192)
     for source in data["sources"]:
         index = source["index"]
@@ -191,6 +195,7 @@ def evaluate(args):
         if other:
             streams.append(Stream(other, device, True))
         scores = PredictionAccumulator()
+        calibration = CalibrationAccumulator()
         by_category = {name: PredictionAccumulator() for name in masks}
         precision, storage_precision, checkpoint = DistributionComparison(), DistributionComparison(), DistributionComparison()
         nll_by_doc, count_by_doc = np.zeros(len(docs)), np.zeros(len(docs))
@@ -220,8 +225,11 @@ def evaluate(args):
                 mass = (cumulative.gather(1, hi[:, None])-cumulative.gather(1, (lo-1)[:, None])).squeeze(1)
             # Every category reuses the same per-token primitives. This avoids
             # repeated softmax, boolean CUDA indexing and per-scalar .item syncs.
-            packed = torch.cat([primary.double(), *comparisons, mass[None].double()]).cpu().numpy()
+            conditional = raw_conditional_statistics(logp, y)
+            packed = torch.cat([primary.double(), *comparisons, conditional.double(), mass[None].double()]).cpu().numpy()
             primary_cpu = packed[:5]
+            calibration.update_numpy(primary_cpu, packed[-3:-1], target)
+            total_calibration.update_numpy(primary_cpu, packed[-3:-1], target)
             forced = ((tokens[start:stop] == 1) | (tokens[start:stop] == 2)).numpy()
             scores.update_numpy(primary_cpu, target)
             total.update_numpy(primary_cpu, target)
@@ -252,7 +260,8 @@ def evaluate(args):
         lengths = np.diff(np.r_[positions, len(h)])
         raw_lengths = np.add.reduceat(((tokens[1:] >= 4) & (tokens[1:] < 260)).numpy().astype(np.int64), positions)
         valid_docs = count_by_doc > 0
-        domain = dict(source=original, metrics=scores.finalize(), categories={k: a.finalize() for k, a in by_category.items()},
+        domain = dict(source=original, metrics=scores.finalize(), calibration=calibration.finalize(),
+            categories={k: a.finalize() for k, a in by_category.items()},
             precision_comparison=precision.finalize(), checkpoint_comparison=checkpoint.finalize() if other else None,
             storage_precision_comparison=storage_precision.finalize(),
             objective=dict(nll=objective_nll, count=objective_count, nll_mean=objective_nll/objective_count),
@@ -286,7 +295,8 @@ def evaluate(args):
         args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     heldout_identity = [(domain, [(d["sha256"], d["raw_count"]) for d in domain_result["documents"]])
                         for domain, domain_result in result["domains"].items()]
-    result.update(status="complete", aggregate=total.finalize(), elapsed_wall_seconds=time.perf_counter()-started,
+    result.update(status="complete", aggregate=total.finalize(), calibration=total_calibration.finalize(),
+                  elapsed_wall_seconds=time.perf_counter()-started,
                   heldout_identity_sha256=hashlib.sha256(json.dumps(heldout_identity, separators=(",", ":")).encode()).hexdigest())
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(result["aggregate"], ensure_ascii=False), flush=True)

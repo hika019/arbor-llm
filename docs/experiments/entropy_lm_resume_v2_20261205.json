@@ -1,0 +1,28 @@
+{
+  "status": "phase1_resumed_not_complete",
+  "date_jst": "2026-12-05",
+  "base_commit": "f44c3b6",
+  "evaluation_version": "arbor.entropy_evaluation.v2",
+  "calibration_metrics": ["full_distribution", "raw_conditional", "patching"],
+  "old_evaluations": "preserved as *.validation.json; legacy ece_h remains patching diagnostic",
+  "new_evaluations": "*.validation.v2.json; same saved checkpoints and heldout data",
+  "phase1_schedule": "unchanged for all five models: step-clock WSD, 1000 warmup, 160000-200000 decay; micro4 x accum8",
+  "final_raw_budget": "optional optim.total_raw_byte_targets overrides nominal step termination; WSD stays on original step clock and uses minimum LR beyond horizon",
+  "final_raw_budget_experiment": "not performed; trainer stage/resume integration and scheduler unit tests passed",
+  "resumed_model": "medium_38m",
+  "resumed_step": 53,
+  "resumed_raw_targets": 13875162,
+  "checkpoint_sha256": "e6a959b152e2480f75a536608cce89c753ff455e09a7df854d29921da0c726fb",
+  "checkpoint_archive": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_38m/resume_20261205T091900Z/paused_checkpoint",
+  "restore_observed": ["resumed from step=53", "data_resume_mode=exact", "cuda_staged=1", "cpu_pending=6", "step=200 lr=8.00e-05"],
+  "controller_log": "logs/entropy_lm_research/resume_phase1_v2_controller.log",
+  "training_log": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_38m/resume_20261205T091900Z/training_stdout.log",
+  "execution_order": ["38M training resume", "19M four saved milestone v2 evaluations without retraining", "38M v2 evaluation", "41M train and evaluate", "55M train and evaluate", "83M train and evaluate"],
+  "regression_tests": {
+    "extended_suite": "142 passed; one CUDA test failed because CUDA_HOME was not set in the test invocation",
+    "cuda_retry": "same test passed with source scripts/env.sh; no dependency changes",
+    "logs": ["logs/entropy_lm_research/resume_v2_extended_tests.log", "logs/entropy_lm_research/resume_v2_cuda_test.log"]
+  },
+  "phase2_selection": "not yet performed; all five models require completed 1GB v2 evaluation",
+  "not_completed": ["remaining Phase 1 training and v2 evaluation", "optional small-model batch benchmarks", "Phase 2 and conditional Phase 3", "three seeds", "Arbor downstream A/B/C", "final selection and version binding"]
+}

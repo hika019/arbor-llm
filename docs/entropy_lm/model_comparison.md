@@ -1,6 +1,9 @@
 # Entropy LMモデル比較の作業記録
 
-ユーザー指示により中断中。最終モデルは未選定。再開位置は [paused_state.md](paused_state.md)、全スコープの進捗は [execution_status.md](execution_status.md) に記録する。
+2026-12-05 20:17 JSTの中間集計では19M/38Mの1GB学習・4時点v2評価が完了し、41Mが学習中。
+最終モデルは未選定。過去の中断位置は [paused_state.md](paused_state.md)、全スコープの進捗は [execution_status.md](execution_status.md) に記録する。
+旧ECE-HはPatching診断値（260-way Entropy/raw-target Surprisal）として保持した。
+Full-distributionとRaw-conditionalを追加したv2評価を別ファイルに保存している。
 開始HEADは fe5e616、既存WSL2環境を再利用し、既存checkpoint・データを保持している。
 
 ## モデル構成
@@ -48,8 +51,8 @@ WDDM共有領域の平均は約662MBと177MBだった。
 過去文書の役割変更0件、同一のheld-outファイル58件を確認した。
 
 19Mは1,000,066,592有効raw-byte targetsを学習し、100/300/500MB/1GBのcheckpointを保存した。
-19Mの4時点の評価は完了し、38Mは53step・13,875,162 raw targetsで安全保存して中断した。
-残る候補の同予算学習・評価は未完了。
+19Mの4時点を再学習せずv2再評価した。38Mは53stepから全状態を復元し、同じ1,000,066,592 raw targets、step3820で1GB段階を完了した。
+38Mの4時点v2評価も完了。41Mはstep800・209,432,309 raw targetsで学習中、55M/83Mは品質本走待ち。
 WSDのhorizonは共通200k stepsのまま、段階停止でdecayを完了させない。
 一部モデル・途中checkpointの結果から最終的な優位性は宣言しない。
 
@@ -62,6 +65,32 @@ WSDのhorizonは共通200k stepsのまま、段階停止でdecayを完了させ�
 
 全点で同じ32,326,261 raw targetsを評価し、29ドメインすべてで100万targets以上を確保した。
 単一seedの初期学習曲線であり、他候補・下流・収束の比較結果ではない。
+
+## 2026-12-05 20:17 JST中間報告：v2評価
+
+[集計の根拠と全3指標のドメイン監査](../experiments/entropy_lm_interim_20261205.json)。
+同じheldout identity、29ドメイン・32,326,261 raw targets（Fullは有効特殊token込み32,348,793 targets）を評価した。
+
+| 学習量 | 19M raw BPB | 38M raw BPB |
+|---|---:|---:|
+| 100MB以上 | 2.582067 | 2.574585 |
+| 300MB以上 | 1.852921 | 1.842283 |
+| 500MB以上 | 1.619086 | 1.543792 |
+| 1GB以上 | 1.459686 | 1.398112 |
+
+| 1GB時点の校正 | 19M 全体 / 閾値近傍 | 38M 全体 / 閾値近傍 |
+|---|---:|---:|
+| Full-distribution ECE-H | 0.013386 / 0.030476 | 0.014075 / 0.027572 |
+| Raw-conditional ECE-H | 0.013509 / 0.031327 | 0.014155 / 0.028200 |
+| Patching ECE-H（旧診断値） | 0.013841 / 0.031899 | 0.014345 / 0.028471 |
+
+単位はnats。両モデルとも3指標の全体・閾値近傍は0.1未満、ドメイン別最大は0.076未満。
+1GB時点の全29ドメインで各閾値binに1000以上を確保した。
+38MはBPBで0.061573低い一方、既存eager推論測定では19Mの方が約2倍高速だった。
+batch4 frozen forwardは19M約1.138M raw bytes/s、38M約0.582M、cached decodeは9.06ms対18.39ms。
+これは既存Python/eager参照経路の実測であり、専用最適化エンジンの上限性能ではない。
+500MB→1GBの改善は19M約0.1594、38M約0.1457 BPBであり、収束を宣言しない。
+単一seedの途中比較であり、残り3モデル、複数seed、Arbor下流A/B/Cの結果なしに最終選定しない。
 
 ## 正当性と評価処理
 

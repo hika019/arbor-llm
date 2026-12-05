@@ -1,73 +1,88 @@
 # Entropy LM研究の評価プロトコル
 
-## 開始時点
+2026-12-05再開時の追加指示を優先する。研究計画は保持し、本書で評価対象と実行条件を明確にする。
+WSL2の既存Python3.14.4 / PyTorch2.15.0+cu134環境を使用し、依存を変更しない。
 
-2026-12-05。開始HEADは `fe5e616`。既存開発レビュー
-`docs/development_review_20261204.md` と既存実装を照合した。
-GitHub `repo:hika019/arbor-llm is:issue` の取得結果は0件。
-既存checkpoint、データ、過去の測定結果は保持する。
+## データと品質比較
 
-## バッチ効率の事前測定
+現行configは29ソース（外部28ソースとReazonSpeech）。外部revisionはimmutable commit、
+ローカルparquetは内容SHA256に固定する。全ソース・全split間の完全一致文書hashを除外する。
+Phase 1用trainは1,166,828,134 unique bytes、3GB段階向けに新規2,225,444,633 bytesを保持する。
+重複率、実混合比、消費input raw bytes、有効raw targets、epoch上限1をソース別に記録する。
+Testは選定に使用しない。全候補で同じValidation文書・順序・論理履歴を使う。
+各ドメイン最低100万raw targetsを目標とし、集計BPBはNLL総和/countから算出する。
 
-既存WSL2環境で `source scripts/env.sh` を実行する。
-`scripts/bench_entropy_training.py` は既存trainerのbenchmark modeを使用する。
-モデルは83M、FP32 parameters / BF16 compute、window512、context8192、
-document packing、AdamW FP32 state、torch.compile、CUDA prefetchを共通とする。
-micro/accum は4/2、8/1、8/2、8/4、4/8の5条件。
-各条件を別process・同じ初期seedから開始し、20 warmup stepsの後100 steps測定する。
-timeoutは各条件30分、全5条件の上限150分。保存見込み100MB未満、checkpoint保存なし。
+Phase 1は全5モデルでmicro batch4 × accumulation8、context8192、seed/data seed4、
+FP32 parameters / BF16 compute、同一WSDとする。19Mは再学習せず保存済み4時点を再評価する。
+38Mはstep53のmodel/optimizer/scheduler/RNG/exact loader/prefetchを復元し、LRをrebaseしない。
+残り41M/55M/83Mは同じ条件で新規学習する。全5候補の1GB結果が揃うまでPhase 2候補を選ばない。
 
-```bash
-source scripts/env.sh
-python scripts/bench_entropy_training.py \
-  --output logs/entropy_lm_research/batch_20261205 \
-  --corpus logs/research_20261204/corpus
-```
+## 評価versionと3種のECE-H
 
-既存ローカルparquetの実データを循環させ、実行費用だけを測る。
-28ソース混合でのデータ取得性能・品質比較をこの結果から主張しない。
-各runのconfig、実行コマンド、seed、HEAD/dirty状態、ソースhash、入力hash、
-環境、stdout、10-stepごとのmetrics、1秒ごとのtelemetryを保存する。
-既存runディレクトリへの上書きは拒否する。
+新規評価は `arbor.entropy_evaluation.v2`、保存名は `step_*.validation.v2.json`。
+旧 `*.validation.json` は保持し、旧数値の意味を変更しない。
+旧 `aggregate.ece_h` / `metrics.ece_h` は互換目的でPatching診断値として維持する。
+新しい `calibration` に以下をそれぞれ明示する。
 
-集計は区間の開始stepがwarmup終了以降のログだけを使用する。
-raw-byte targetsはlabelsのID 4..259を数え、PAD/BOS/EOS/-100を除外する。
-定常bytes/sは対象countの合計を対象区間の実時間合計で割る。
-optimizer step wall timeはデータ待ち・転送・forward/backward・更新・同期を含む。
-trainer内の `opt_ms` は更新部分の別の計測値であり混同しない。
+| 指標 | Entropy | Surprisal | 評価target |
+|---|---|---|---|
+| Full-distribution ECE-H v1 | H(q260) | -ln q260(y) | 有効labelすべて。EOS等の有効特殊tokenを含む |
+| Raw-conditional ECE-H v1 | H(qraw256) | -ln qraw256(y) | ID4..259のみ |
+| Patching ECE-H v1（旧指標） | H(q260) | -ln q260(y) | ID4..259のみ。条件不一致の診断値 |
 
-CUDA peak allocated/reservedはwarmupを含むprocess全体のpeak。
-初回step時間はlazy compile/autotuningと学習演算の合計であり、compile単独時間ではない。
-GPU utilizationとmemory-controller utilizationはdevice全体のNVML値。
-memory-controller utilizationを実効帯域GB/sとして扱わない。
-CPU RSS/HWM/swapはtrainer processの `/proc` 値で、compiler子processは含まない。
-共有WDDMメモリへの退避はこのtelemetryでは確定できず、未測定として残す。
-20-step warmup後の再compileがあれば定常測定を再検討する。
+qrawは260-way分布のraw部分を再正規化する。log-spaceで算出し、raw massのunderflowを避ける。
+Fullは予測分布の特殊tokenを除外しない。無効labelは既存maskに従い除外する。
+source laneはBOSから開始し、EOSを観測してKVを保持する。EOSから次文書へのlabelは-100にする。
+特殊tokenの出現をraw BPBの分母へ加えない。
 
-初回実測では8×1のstep21–30が約1.68万bytes/s、4×2の定常100stepsが
-約17.7万raw bytes/sとなり、8×1を途中停止した。8×2/8×4は未実施として保持し、
-4×8を別の専用runで測定した。途中停止条件を100steps完了として扱わない。
-同一effective batch=8の4×2/8×1比較も、後者が未完了のため暫定観測に留める。
-WindowsのGPU performance counter一覧は取得エラーになり、shared memory使用量は未確認。
+3指標を全体・29ドメイン別に集計する。各指標自身のEntropyで0.2-nat幅のbinと、
+1.8–1.9 / 1.9–2.0 / 2.0–2.1 / 2.1–2.2の閾値近傍0.1-nat幅のbinを作る。
+ECE-HはΣ |bin NLL総和 − bin Entropy総和| / 対象count。
+各binのcount、平均Entropy/Surprisal、符号付き/絶対誤差を報告し、1000未満は不足と明示する。
+Raw-conditionalの2.0付近は同じ数値領域での診断であり、Arborの実Patching閾値を変更しない。
+UTF-8位置など事後カテゴリの旧統計も保持する。prefixだけで決まるsupport massとは区別する。
+境界規則・強制境界・FP32/BF16比較・checkpoint比較・paired文書bootstrapは従来どおり。
+校正は分布一致の証明と扱わず、bin不足の判定を保留する。
 
-```bash
-python scripts/bench_entropy_training.py \
-  --output logs/entropy_lm_research/batch_fallback_20261205 \
-  --corpus logs/research_20261204/corpus --cases mb4_ga8 --timeout-seconds 600
-```
+## Byte予算、WSD、Resume
 
-## 品質比較の開始条件
+公称262,144 tokens/stepは有効raw targets数ではない。EOS、無効label等を除いたID4..259を
+実際に数え、累積 `consumed_raw_byte_targets` で100/300/500MB/1GB等の段階停止を判定する。
+停止はoptimizer step完了後のため最大1step分の超過を許し、実数を記録する。
+milestone checkpointはpruneから保護し、段階停止でscheduler・累積countをresetしない。
 
-性能測定が成功してもPhase 1品質比較の完了ではない。
-既存サイズgeneratorを再利用し、5候補の実parameter数を再計算する。
-28ソースのimmutable revision（外部ファイルは内容hash）、固定データ順序、
-Train/Validation/Testの文書hash重複検査、ソース別ユニーク量・epoch上限を先に確定する。
-既定configの `revision: main` や小規模pilotの反復を品質研究の学習量に代用しない。
+Phase 1の既存configは変更しない。WSDは全候補でstep時計：warmup1000、
+stableはstep160000まで、decayは160000–200000、min LR ratio0.02。
+1GB段階はdecay前の途中評価であり、decay完了モデルとは比較しない。
 
-全5候補を同じeffective batch・LR schedule・raw-byte予算で最低1GB学習し、
-100/300/500MB/1GBで評価する。200k-step WSDの途中評価とdecay後評価を区別する。
-Testは選定に使用しない。ドメイン各100万raw targetsを目標とし、
-NLL総和/countからraw BPBを集計、objective lossを分離する。
-260-way分布のentropy/surprisal、0.2-nat calibration bins、閾値近傍0.1-nat bins、
-UTF-8位置別統計、checkpoint/精度間境界比較は研究計画に従う。
-未実装・未測定の項目を既存BPB評価だけで完了扱いにしない。
+最終52.4288GB等を厳密なraw target予算として実行する場合は、全比較候補に共通の
+`optim.total_raw_byte_targets` を明示する。この値を指定した場合、終了条件はstep上限でなく
+累積raw targetsへ切り替わる。step時計のWSDは維持し、200kを超える不足分は最低LRで補う。
+warmup/decayを暗黙に引き伸ばしたり、decay済みモデルをstableへ戻したりしない。
+このfloor区間も学習量・時間として報告する。最終予算の実行はまだ未実施。
+旧checkpointの累積raw count、scheduler stateを利用できる。raw count不明のcheckpointから
+推定値で再開しない。既存の `total_bytes`（input側時計）とraw targetsを混同しない。
+
+## バッチ性能の実測
+
+83M、同一初期seed、window512、context8192、FP32 parameters/BF16 compute、
+compile/CUDA prefetch、AdamW FP32 stateで、各20 warmup +100 steady stepsを完了した。
+測定専用ローカルparquetを循環させた費用測定であり、29ソース混合の品質比較ではない。
+
+| micro × accum | Effective Batch | valid raw bytes/s | step wall ms | peak allocated GiB |
+|---|---:|---:|---:|---:|
+| 4 × 2 | 8 | 171,306.70 | 382.41 | 11.00 |
+| 8 × 1 | 8 | 23,821.40 | 2,750.04 | 20.29 |
+| 8 × 2 | 16 | 31,111.91 | 4,211.25 | 20.60 |
+| 8 × 4 | 32 | 28,491.67 | 9,197.06 | 20.60 |
+| 4 × 8 | 32 | 185,001.47 | 1,416.42 | 11.00 |
+
+根拠は `../experiments/entropy_lm_batch_complete_20261205.json`。
+初期の途中停止測定は履歴として保持し、上表の完了測定とは分ける。
+WDDM shared memoryと電力も別途採取済み。メモリ圧迫との因果は断定しない。
+NVML memory utilizationは達成DRAM帯域GB/sではない。pure compile時間、ncu帯域測定は未実施。
+step wallはデータ待ち・転送・forward/backward・更新・同期を含む。初回compileを定常性能と分ける。
+小型モデルの4×8/8×4/16×2/32×1比較は品質条件を変えず別runで行えるが、Phase 1を優先する。
+
+Phase 2/条件付きPhase 3、最低3 seed、Arbor A/B/Cと下流非劣性CIは省略しない。
+Patch長の均一化やUTF-8文字境界との一致を目的とせず、最終選定は下流評価を含めて判断する。

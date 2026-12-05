@@ -48,6 +48,7 @@ if str(_ROOT) not in sys.path:
 from src.train.checkpoint import CheckpointManager, CheckpointMeta  # noqa: E402
 from src.train.grad_accum import GradAccumSchedule  # noqa: E402
 from src.train.optim import build_optimizer, build_scheduler  # noqa: E402
+from src.train.budget import training_budget_done  # noqa: E402
 from src.train.signals import StopFlag  # noqa: E402
 from src.train.throughput import ThroughputMeter  # noqa: E402
 from src.model.bitlinear_tuning import (  # noqa: E402
@@ -1646,10 +1647,15 @@ def main() -> int:
     # batch size warmup: accum が定常値未満の区間は lr を √(accum/final) 倍する
     accum_schedule = GradAccumSchedule.from_speed_cfg(cfg["speed"])
     total_bytes, total_steps = training_length(cfg["optim"])
+    total_raw_targets = cfg["optim"].get("total_raw_byte_targets")
+    if total_raw_targets is not None:
+        total_raw_targets = int(total_raw_targets)
+        if total_raw_targets <= 0 or arch != "byte_lm":
+            raise ValueError("total_raw_byte_targets requires a positive ByteLM budget")
     raw_milestones = sorted(int(n) for n in cfg["checkpoint"].get("raw_byte_milestones", []))
     if any(n <= 0 for n in raw_milestones) or (args.stop_after_raw_bytes is not None and args.stop_after_raw_bytes <= 0):
         raise ValueError("raw-byte budgets and milestones must be positive")
-    track_raw_bytes = benchmark_mode or bool(raw_milestones) or args.stop_after_raw_bytes is not None
+    track_raw_bytes = benchmark_mode or bool(raw_milestones) or args.stop_after_raw_bytes is not None or total_raw_targets is not None
     consumed = {"bytes": 0, "raw_byte_targets": 0}
     track_source_raw = track_raw_bytes and not benchmark_mode and arch == "byte_lm"
     source_count = len(data_cfg.get("sources") or [data_cfg.get("source")])
@@ -2024,6 +2030,10 @@ def main() -> int:
             "validation_status": validation_status,
             "consumed_bytes": consumed["bytes"],
             "consumed_raw_byte_targets": consumed["raw_byte_targets"] if track_raw_bytes else None,
+            "training_budget_version": "raw_targets_v1" if total_raw_targets is not None else "legacy_v1",
+            "total_raw_byte_targets": total_raw_targets,
+            "scheduler_clock": "consumed_input_bytes" if total_bytes else "optimizer_steps",
+            "scheduler_total_steps": total_steps,
             "raw_byte_milestones_at_step": milestones_this_step,
             "source_raw_counters": source_raw_counters.cpu().tolist() if track_source_raw else None,
             "source_raw_counter_columns": ["consumed_input_raw_bytes", "valid_raw_byte_targets"],
@@ -2251,11 +2261,9 @@ def main() -> int:
     first_step_t0 = time.perf_counter()
     data_iter = make_data_iter()
     def training_done() -> bool:
-        if args.stop_after_raw_bytes is not None and consumed["raw_byte_targets"] >= args.stop_after_raw_bytes:
-            return True
-        if total_steps is not None:
-            return global_step >= total_steps
-        return consumed["bytes"] >= total_bytes
+        return training_budget_done(global_step, consumed["bytes"], consumed["raw_byte_targets"],
+            total_steps=total_steps, total_bytes=total_bytes, total_raw_targets=total_raw_targets,
+            stage_raw_targets=args.stop_after_raw_bytes)
 
     while not training_done():
         try:

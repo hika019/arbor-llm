@@ -38,7 +38,7 @@ def main(root):
         folder = manifest_path.parent
         runs.append(dict(directory=str(folder), model=manifest["model"], status=manifest["status"],
                          consumed_raw_byte_targets=manifest.get("consumed_raw_byte_targets")))
-        for file in sorted(folder.glob("step_*.validation.json")):
+        for file in sorted(folder.glob("step_*.validation*.json")):
             try:
                 evaluation = read(file)
             except ValueError:  # The evaluator may be updating this owned progress file.
@@ -46,6 +46,8 @@ def main(root):
             if evaluation.get("status") != "complete":
                 continue
             evaluations.append(dict(model=manifest["model"], file=str(file),
+                evaluation_version=evaluation.get("evaluation_version", "legacy_unversioned_v1"),
+                calibration=evaluation.get("calibration"),
                 raw_targets=evaluation["checkpoint"]["metadata"]["extra"]["consumed_raw_byte_targets"],
                 heldout_raw_targets=evaluation["aggregate"]["count"],
                 bpb=evaluation["aggregate"]["raw_byte_bpb"], ece_h=evaluation["aggregate"]["ece_h"],

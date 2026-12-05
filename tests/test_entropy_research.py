@@ -134,7 +134,8 @@ def test_exact_local_snapshot_detects_mutation_and_split_swaps(tmp_path):
         ByteStreamDataset(sources=[source], resume_mode="exact")
 
 
-def test_raw_byte_stage_stop_resume_and_milestone_retention(tmp_path, monkeypatch):
+@pytest.mark.parametrize("raw_budget", [False, True])
+def test_raw_byte_stage_stop_resume_and_milestone_retention(tmp_path, monkeypatch, raw_budget):
     import sys
     import yaml
     from src.train.train import main
@@ -153,6 +154,8 @@ def test_raw_byte_stage_stop_resume_and_milestone_retention(tmp_path, monkeypatc
                         raw_byte_milestones=[8, 12]), logging=dict(log_every_steps=1),
         validation=dict(enabled=False), sampling=dict(enabled=False))
     config = tmp_path / "config.yaml"
+    if raw_budget:
+        cfg["optim"].update(total_steps=2, warmup_steps=1, total_raw_byte_targets=24)
     config.write_text(yaml.safe_dump(cfg))
     monkeypatch.setattr(sys, "argv", ["train", "--config", str(config), "--stop-after-raw-bytes", "12"])
     main()
@@ -167,6 +170,10 @@ def test_raw_byte_stage_stop_resume_and_milestone_retention(tmp_path, monkeypatc
     assert metadata["global_step"] == 3
     assert metadata["extra"]["consumed_raw_byte_targets"] == 24
     assert metadata["extra"]["source_raw_counters"] == [[24, 24]]
+    if raw_budget:
+        assert metadata["extra"]["training_budget_version"] == "raw_targets_v1"
+        assert metadata["extra"]["scheduler_clock"] == "optimizer_steps"
+        assert metadata["global_step"] > cfg["optim"]["total_steps"]
     assert (run / "step_0000000001").is_dir()
     assert (run / "step_0000000002").is_dir()
 
@@ -209,6 +216,41 @@ def test_heldout_evaluator_streaming_and_paired_checkpoint(tmp_path):
     assert report["execution_audit"]["causality"]["past_logits_bitwise_equal"]
     assert domain["storage_precision_comparison"]["count"] == report["aggregate"]["count"]
     assert report["heldout_identity_sha256"]
+    assert report["evaluation_version"] == "arbor.entropy_evaluation.v2"
+    for name in ("full_distribution", "raw_conditional", "patching"):
+        assert report["calibration"][name] == domain["calibration"][name]
+    assert report["calibration"]["full_distribution"]["count"] == domain["objective"]["count"]
+    assert report["calibration"]["patching"]["ece_h"] == report["aggregate"]["ece_h"]
+
+
+def test_three_calibrations_have_explicit_populations_and_normalization():
+    from src.eval.entropy_research import CalibrationAccumulator, raw_conditional_statistics
+    logits = torch.full((1, 5, 260), -12.)
+    logits[:, :, 2] = 4.  # Deliberately large EOS mass, unlike conditional raw.
+    logits[:, :, 4:] = 0.
+    labels = torch.tensor([[2, 4, 259, -100, 2]])
+    primary, logp = prediction_statistics(logits, labels)
+    conditional = raw_conditional_statistics(logp, labels)
+    metrics = CalibrationAccumulator()
+    metrics.update_numpy(primary.numpy(), conditional.numpy(), labels.numpy())
+    result = metrics.finalize()
+    assert result["full_distribution"]["count"] == 4
+    assert result["raw_conditional"]["count"] == result["patching"]["count"] == 2
+    assert result["raw_conditional"]["entropy_mean"] == pytest.approx(math.log(256))
+    assert result["raw_conditional"]["ece_h"] < 1e-5
+    assert result["patching"]["ece_h"] > .5
+    legacy = PredictionAccumulator()
+    legacy.update_numpy(primary.numpy(), labels.numpy())
+    assert result["patching"]["ece_h"] == legacy.finalize()["ece_h"]
+
+
+def test_raw_conditional_is_stable_when_raw_mass_underflows():
+    from src.eval.entropy_research import raw_conditional_statistics
+    logits = torch.zeros(1, 1, 260)
+    logits[..., 2] = 1000
+    _, logp = prediction_statistics(logits, torch.tensor([[4]]))
+    values = raw_conditional_statistics(logp, torch.tensor([[4]]))
+    torch.testing.assert_close(values, torch.full((2, 1), math.log(256)))
 
 
 def test_snapshot_deduplicates_across_sources_and_splits(tmp_path):
