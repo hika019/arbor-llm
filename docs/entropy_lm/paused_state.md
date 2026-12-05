@@ -1,5 +1,47 @@
 # 中断状態と再開位置
 
+## 最新の中断：2026-12-05 23:14 JST
+
+ユーザーの再中断指示により、83Mはaccumulationの残り2 microbatchesを完了し、
+step826、216,239,246有効raw-byte targetsでcheckpointをdurable保存して正常終了した。
+コントローラーも終了済み。学習・評価を自動再開しない。
+
+- 19M / 38M / 41M / 55M：各1,000,066,592 raw targets、step3820。各4時点のv2評価が完了。
+- 83M：1GB未到達、v2評価未実施。100MB milestoneは保存済みで、後で同じ評価器を使う。
+- Phase 1は4/5候補完了。Phase 2候補・最終モデルは未選定。
+- 52.4288GB、複数seed、Arbor下流A/B/C、最終version確定は未実施。
+
+83Mの再開元：
+
+```text
+logs/entropy_lm_research/phase1_runs_20261205/runs/baseline_83m/step_0000000826
+weight SHA256: daea3c6096afb78fc38909137dbd15b03b650aea8c062141789bc0cd1af6457b
+```
+
+詳細と全4候補の曲線は `../experiments/entropy_lm_second_pause_20261205.json`。
+研究checkpoint・固定データ・評価生ログはGit管理外の `logs/entropy_lm_research/` に保持する。
+`checkpoints` は `/mnt/wsl-volume/checkpoints` へのリンクで、現在の研究の保存先とは異なる。
+そのリンク先にあった過去の別実験checkpointはユーザーの明示承認後に削除済み。
+
+ユーザーが次に再開を指示した後は、83Mを同一config・全状態から復元する。
+
+```bash
+source scripts/env.sh
+python -m src.train.train \
+  --config logs/entropy_lm_research/phase1_runs_20261205/configs/baseline_83m.yaml \
+  --resume logs/entropy_lm_research/phase1_runs_20261205/runs/baseline_83m/latest \
+  --stop-after-raw-bytes 1000000000
+```
+
+再開前にweight SHA、config SHA、空き容量を確認し、中断前checkpointを世代管理対象外へ保全する。
+中断前run_manifestと再開時ソース・コマンドを別sessionに保存し、中断時間を実行時間に含めない。
+1GB到達と正常保存を確認した後にrun_manifestをtrained状態・最新weight SHA・累積source accountingに更新する。
+`run_entropy_research.py continue` はpaused_by_userのままでは拒否する。
+既存の `resume-phase1` actionは38M用なので、この83M再開にはそのまま使用しない。
+全5候補のv2評価が完了してからPhase 2候補を選ぶ。既存4候補は再学習しない。
+
+## 過去の中断履歴：2026-12-05 15:54 JST
+
 この文書は2026-12-05の中断時点の履歴として保持する。その後の再開指示により、
 38Mのstep53から復元を開始した。19Mは再学習せず、追加指示の3種ECE-Hを含むv2評価を
 別ファイルに保存する。現在の条件は `evaluation_protocol.md` と `execution_status.md` を参照。

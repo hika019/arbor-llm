@@ -1,0 +1,623 @@
+{
+  "paused_utc": "2026-12-05T14:14:29.516438+00:00",
+  "paused_jst": "2026-12-05T23:14:29.516438+09:00",
+  "status": "paused_by_user",
+  "model": "baseline_83m",
+  "global_step": 826,
+  "consumed_raw_byte_targets": 216239246,
+  "checkpoint": "/mnt/d/develop/arbor-llm/logs/entropy_lm_research/phase1_runs_20261205/runs/baseline_83m/step_0000000826",
+  "checkpoint_sha256": "daea3c6096afb78fc38909137dbd15b03b650aea8c062141789bc0cd1af6457b",
+  "config_sha256": "1c82dd5db11af27f7f0e0f77ecaa31e66be29f4d2bc88886403b5068b3bee55f",
+  "models": {
+    "baseline_83m": {
+      "status": "paused_by_user",
+      "curves": [],
+      "step": 826,
+      "raw_targets": 216239246
+    },
+    "large_55m": {
+      "status": "stage_evaluated",
+      "curves": [
+        {
+          "step": 382,
+          "raw_targets": 100002183,
+          "bpb": 2.3242919414877377,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.06313710593272163,
+              "threshold_ece_h": 0.06782334206052286,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.06287666983447783,
+              "threshold_ece_h": 0.0678635472234542,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.06396569984371933,
+              "threshold_ece_h": 0.06896991833328135,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.21035372484821155,
+            "raw_conditional": 0.2112374674225813,
+            "patching": 0.21176029347582007
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "33c32ffceab9a2e79bc660b66930f8aa000a8347dbf8f5854b9825b5c75e8bdb",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/large_55m/step_0000000382.validation.v2.json"
+        },
+        {
+          "step": 1146,
+          "raw_targets": 300012777,
+          "bpb": 1.7399071749061368,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.012688626476915803,
+              "threshold_ece_h": 0.027652211689195794,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.012471675438304007,
+              "threshold_ece_h": 0.027804549434702404,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.012991467131510592,
+              "threshold_ece_h": 0.02845536303233217,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.10982870333609086,
+            "raw_conditional": 0.10913762451125726,
+            "patching": 0.10990057471431489
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "e9aae1f118a05c217345b94c2456c7df009505401a1260447a563ac116af80db",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/large_55m/step_0000001146.validation.v2.json"
+        },
+        {
+          "step": 1910,
+          "raw_targets": 500027639,
+          "bpb": 1.5365981836250333,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.008929656851524918,
+              "threshold_ece_h": 0.011938843052216907,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.008649906977690707,
+              "threshold_ece_h": 0.011929931753414988,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.008318206297315537,
+              "threshold_ece_h": 0.012734299040180868,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.16004974647969886,
+            "raw_conditional": 0.15980697443462152,
+            "patching": 0.159453735051672
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "7fab0dbfb217adfa4641444a7f0f8df85572262262c4c30b64b03cae89436059",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/large_55m/step_0000001910.validation.v2.json"
+        },
+        {
+          "step": 3820,
+          "raw_targets": 1000066592,
+          "bpb": 1.3715594243309304,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.011439983371586233,
+              "threshold_ece_h": 0.01009422377798897,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.011177494794029455,
+              "threshold_ece_h": 0.010912639828774346,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.011028824684327457,
+              "threshold_ece_h": 0.010938369957163485,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.07230234571322791,
+            "raw_conditional": 0.0723294047921521,
+            "patching": 0.07216343571476738
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "17538d3785db17422f9f5439ab370c7b94a8a907f44bfc45ebbdda7e1c47115c",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/large_55m/step_0000003820.validation.v2.json"
+        }
+      ],
+      "step": 3820,
+      "raw_targets": 1000066592,
+      "cost": {
+        "decode_ms": 12.172123808704782,
+        "frozen_batch4_raw_bytes_s": 508794.3964143856
+      }
+    },
+    "medium_38m": {
+      "status": "stage_evaluated",
+      "curves": [
+        {
+          "step": 382,
+          "raw_targets": 100002183,
+          "bpb": 2.57458474940008,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.11051937055540127,
+              "threshold_ece_h": 0.12054989291593639,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.10937512631338349,
+              "threshold_ece_h": 0.11996315594202653,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.1114999170337068,
+              "threshold_ece_h": 0.121818540367402,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.3606239322599242,
+            "raw_conditional": 0.3533782919893692,
+            "patching": 0.35818622530925154
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "f8a259abca1bb06e35c05b456a6b05778a3e77135bd0c021a20ab086b9b5e58f",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_38m/step_0000000382.validation.v2.json"
+        },
+        {
+          "step": 1146,
+          "raw_targets": 300012777,
+          "bpb": 1.8422827839642386,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.023037027374613512,
+              "threshold_ece_h": 0.04025715644292579,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.02279746007922114,
+              "threshold_ece_h": 0.039972481290828164,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.023561851135108315,
+              "threshold_ece_h": 0.04109829948299347,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.1481695223747349,
+            "raw_conditional": 0.14797076594105701,
+            "patching": 0.14915463526322942
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "2c44c82fd08d86a4b98092f5f49d93d915e074f940f2cab9f1482ffcc2cb7872",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_38m/step_0000001146.validation.v2.json"
+        },
+        {
+          "step": 1910,
+          "raw_targets": 500027639,
+          "bpb": 1.5437923213733422,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.019747084599985514,
+              "threshold_ece_h": 0.009189372678643561,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.01929460539267777,
+              "threshold_ece_h": 0.009090618744027612,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.018594251582309953,
+              "threshold_ece_h": 0.008312610757927864,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.13225913558681357,
+            "raw_conditional": 0.1321131141413088,
+            "patching": 0.13167200478218688
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "bc27aa6735340d36bc1b3728db8460630ba5d1b4becd80dae90204db1b4649a5",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_38m/step_0000001910.validation.v2.json"
+        },
+        {
+          "step": 3820,
+          "raw_targets": 1000066592,
+          "bpb": 1.3981123218941056,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.014075463854199232,
+              "threshold_ece_h": 0.027571704367102656,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.014154980027645737,
+              "threshold_ece_h": 0.028199755273136895,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.014344954722831198,
+              "threshold_ece_h": 0.028470555542701042,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.0711443963953646,
+            "raw_conditional": 0.07121301128258214,
+            "patching": 0.0710133943440449
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "6957e1af57540fda6c093d5ea802817f11db98bf3091fb22bf0ca1af655d1bdc",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_38m/step_0000003820.validation.v2.json"
+        }
+      ],
+      "step": 3820,
+      "raw_targets": 1000066592,
+      "cost": {
+        "decode_ms": 18.39148801023839,
+        "frozen_batch4_raw_bytes_s": 581761.6928708027
+      }
+    },
+    "medium_41m": {
+      "status": "stage_evaluated",
+      "curves": [
+        {
+          "step": 382,
+          "raw_targets": 100002183,
+          "bpb": 2.4125824770608335,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.11668848351936216,
+              "threshold_ece_h": 0.11416711625244151,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.11602675481375066,
+              "threshold_ece_h": 0.11385217262163129,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.11756057142928993,
+              "threshold_ece_h": 0.11541505505397998,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.354773123785233,
+            "raw_conditional": 0.35057353393903695,
+            "patching": 0.35441481103477257
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "ca118b8277673487fc0b4bd5651ac7818a6605de8af9d725e62130d3381b086e",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_41m/step_0000000382.validation.v2.json"
+        },
+        {
+          "step": 1146,
+          "raw_targets": 300012777,
+          "bpb": 1.7192743471852396,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.0126077327435814,
+              "threshold_ece_h": 0.010380137399396437,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.012739072322353271,
+              "threshold_ece_h": 0.010853972262732117,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.011888025357497858,
+              "threshold_ece_h": 0.009572969927426737,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.11554670206384343,
+            "raw_conditional": 0.11528384633879013,
+            "patching": 0.11491557489173193
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "bcd605c9e4dad7293e1a0304aea7c1949be429a86d5069949c46a8cfcbc5843e",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_41m/step_0000001146.validation.v2.json"
+        },
+        {
+          "step": 1910,
+          "raw_targets": 500027639,
+          "bpb": 1.5682582581025581,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.008180698444368415,
+              "threshold_ece_h": 0.0018432408182298167,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.007961857125882937,
+              "threshold_ece_h": 0.0017278260747413535,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.007473335037085286,
+              "threshold_ece_h": 0.0016813733571576053,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.18112574376291574,
+            "raw_conditional": 0.18103777702506457,
+            "patching": 0.1805758985458577
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "f401168d9c22f566c667200918eed5a4bf1649884fb15a6be0ca12ecb7d6cbc2",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_41m/step_0000001910.validation.v2.json"
+        },
+        {
+          "step": 3820,
+          "raw_targets": 1000066592,
+          "bpb": 1.3991396838884445,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.011213967023663453,
+              "threshold_ece_h": 0.008932075171956842,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.011050501999019947,
+              "threshold_ece_h": 0.009420968168276575,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.010915022754841314,
+              "threshold_ece_h": 0.010016227678019012,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.06502610098498098,
+            "raw_conditional": 0.06358133169728368,
+            "patching": 0.06321868601960653
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "383fa5b15296022793afbaf11983d5a64360963769ea195ec0f282e2f6164ab0",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/medium_41m/step_0000003820.validation.v2.json"
+        }
+      ],
+      "step": 3820,
+      "raw_targets": 1000066592,
+      "cost": {
+        "decode_ms": 10.072464078839403,
+        "frozen_batch4_raw_bytes_s": 698779.4539716017
+      }
+    },
+    "small_19m": {
+      "status": "stage_evaluated",
+      "curves": [
+        {
+          "step": 382,
+          "raw_targets": 100002183,
+          "bpb": 2.5820673122395963,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.1568722516574764,
+              "threshold_ece_h": 0.17033802912319346,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.15588713996683276,
+              "threshold_ece_h": 0.1696878262442412,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.1577204949794556,
+              "threshold_ece_h": 0.1715946094762451,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.4519639603828455,
+            "raw_conditional": 0.4446857095871311,
+            "patching": 0.4494446254488869
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "2581bd3ddde77518774a185d376d627117a53ff7eaf51be8587df71189132ba9",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/small_19m/step_0000000382.validation.v2.json"
+        },
+        {
+          "step": 1146,
+          "raw_targets": 300012777,
+          "bpb": 1.8529209243722242,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.021981200895529088,
+              "threshold_ece_h": 0.03440104197266514,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.022263804857765742,
+              "threshold_ece_h": 0.034543388387079654,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.023074673827341616,
+              "threshold_ece_h": 0.03548761574336686,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.15213657036703618,
+            "raw_conditional": 0.14218092907266297,
+            "patching": 0.1407815887881123
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "972dcb568f009058bc8a584ad69c079ccec6c6a36eddfc97aeb8033d3f44ecf9",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/small_19m/step_0000001146.validation.v2.json"
+        },
+        {
+          "step": 1910,
+          "raw_targets": 500027639,
+          "bpb": 1.619085865275581,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.015420573070409234,
+              "threshold_ece_h": 0.005951082571854849,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.015005767609264585,
+              "threshold_ece_h": 0.005907544423010238,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.014348230776304809,
+              "threshold_ece_h": 0.004899308850935547,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.13493980244505904,
+            "raw_conditional": 0.1345159545046423,
+            "patching": 0.13424281420496828
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "5ff99cb1313115db9104ad2032bd0e76b082cd6cf688c646547ac8bf149b79b4",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/small_19m/step_0000001910.validation.v2.json"
+        },
+        {
+          "step": 3820,
+          "raw_targets": 1000066592,
+          "bpb": 1.459685617953698,
+          "calibration": {
+            "full_distribution": {
+              "count": 32348793,
+              "ece_h": 0.013386214324725126,
+              "threshold_ece_h": 0.03047553840098891,
+              "threshold_sufficient": true
+            },
+            "raw_conditional": {
+              "count": 32326261,
+              "ece_h": 0.013509318478135069,
+              "threshold_ece_h": 0.03132741730065986,
+              "threshold_sufficient": true
+            },
+            "patching": {
+              "count": 32326261,
+              "ece_h": 0.013840625101813706,
+              "threshold_ece_h": 0.03189943544516089,
+              "threshold_sufficient": true
+            }
+          },
+          "domains": 29,
+          "raw_goal_domains": 29,
+          "max_domain_ece": {
+            "full_distribution": 0.07558334647822394,
+            "raw_conditional": 0.07567784785197702,
+            "patching": 0.0754504560725484
+          },
+          "heldout_identity": "83edb0078083675ba8a3f8809c36663bfae848e98aa4238c828091c978c0940f",
+          "weight_sha256": "65928d011cba305c476f0f113cfb416c2f36956544a5ec3efe08256b84a938d1",
+          "file": "logs/entropy_lm_research/phase1_runs_20261205/runs/small_19m/step_0000003820.validation.v2.json"
+        }
+      ],
+      "step": 3820,
+      "raw_targets": 1000066592,
+      "cost": {
+        "decode_ms": 9.056826830201317,
+        "frozen_batch4_raw_bytes_s": 1138197.4578771743
+      }
+    }
+  }
+}
