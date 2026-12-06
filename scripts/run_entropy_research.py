@@ -117,8 +117,17 @@ def evaluate_saved_stage(folder, snapshot):
                 if digest(ROOT / source) != fingerprint:
                     raise ValueError("Existing evaluation uses another implementation; preserve and rerun explicitly")
             continue
-        subprocess.run([sys.executable, "-u", str(ROOT / "scripts/evaluate_entropy_research.py"),
-            "--checkpoint", str(checkpoint), "--snapshot", str(snapshot), "--output", str(evaluation)], cwd=ROOT, check=True)
+        command = [sys.executable, "-u", str(ROOT / "scripts/evaluate_entropy_research.py"),
+            "--checkpoint", str(checkpoint), "--snapshot", str(snapshot), "--output", str(evaluation)]
+        # First milestone in a new data stage still has a real earlier reference.
+        record_path = folder / "run_manifest.json"
+        if record_path.exists():
+            record = json.loads(record_path.read_text())
+            previous = record.get("deliberate_data_stage_transition", {}).get("previous")
+            from scripts.evaluate_entropy_research import previous_milestone
+            if previous and previous_milestone(checkpoint) is None:
+                command += ["--compare", previous]
+        subprocess.run(command, cwd=ROOT, check=True)
     inference = folder / "inference_cost.json"
     if inference.exists():
         result = json.loads(inference.read_text())

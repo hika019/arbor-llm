@@ -86,3 +86,17 @@ step wallはデータ待ち・転送・forward/backward・更新・同期を含�
 
 Phase 2/条件付きPhase 3、最低3 seed、Arbor A/B/Cと下流非劣性CIは省略しない。
 Patch長の均一化やUTF-8文字境界との一致を目的とせず、最終選定は下流評価を含めて判断する。
+
+## 2026-12-06の追加指示：19M/41Mを累積2GBで比較
+
+全5候補の完了前だが、ユーザーがこの2モデルの追加学習を明示したため独立した比較runとして行う。
+これはPhase 2の候補選定ではない。1GB checkpointと元データを変更せず、別run directoryを使用する。
+追加snapshotは前段階の全Train/Validation/Test文書と重複しない新規train約2.225GB、
+held-out58ファイルは内容hashまで元のものと同じ。両モデルで同じ追加データ・混合比・順序を使う。
+累積有効raw targetsが2,000,000,000以上になったstepで止め、超過と追加段階の消費量を記録する。
+Optimizer、Scheduler、RNG、累積countsは復元し、data設定が異なるためloaderは新snapshotへresetする。
+同一データのexact resumeとは主張しない。Phase 1と同じmicro4×accum8、WSDを維持しLRをrebaseしない。
+2GB評価では1GB checkpointを明示referenceにし、同じv2・8192 chunk・固定Validationを用いる。
+19M対41M、各モデルの2GB対1GBについて同じ文書・raw countを照合し、paired bootstrapを行う。
+95%区間は評価文書のサンプリング変動を対象とし、学習seedの変動を表さない。
+他候補の再開、test評価、最終選定はこの追加指示に含めない。

@@ -1,5 +1,21 @@
 # Entropy LM研究の全スコープ実行状況
 
+## 2026-12-06：ユーザー指定の19M/41M・累積2GB比較
+
+ユーザーの追加指示に従い、19M/41Mだけを保存済み1GB checkpoint（step3820）から累積2GBへ継続する。
+これは全5候補からのPhase 2選定ではなく、明示指定された2候補の追加比較。83Mはstep826のまま停止する。
+新規の固定snapshot `phase2_3gb_data_20261205` を両候補に同じ順序で与える。
+Optimizer/Scheduler/RNG/累積raw countersを復元し、新データ段階なのでloaderとその先読みだけresetする。
+micro4×accum8・seed4・200k-step WSDは保持し、2GBをcheckpoint milestoneへ追加する。
+19M学習→v2評価→41M学習→v2評価→paired比較を専用controllerで順次実行する。
+出力先は `logs/entropy_lm_research/two_gb_runs_20261206/`、予定要約は
+`docs/experiments/entropy_lm_2gb_comparison_20261206.json`。現時点では未完了。
+同じ29ドメインでBPB、3種ECE-H（全体・ドメイン・閾値近傍）、推論費用、
+1GB→2GBの変化と19M対41Mの文書paired BPB差95%区間を比較する。
+単一seedの追加比較であり、下流・複数seed・最終選定の代替にはしない。
+
+## 2026-12-05の全スコープ中断履歴
+
 2026-12-05 23:14 JST、ユーザーの指示により研究を再中断した。学習・評価・コントローラーは停止済み。
 19M/38M/41M/55Mの各1GB学習・4時点v2評価が完了。
 83Mはstep826、216,239,246有効raw targetsで安全保存して正常終了した。
