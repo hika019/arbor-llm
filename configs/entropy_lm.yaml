@@ -18,13 +18,13 @@ model:
   arch: byte_lm             # 小型 causal バイト LM (Arbor 本体ではない)
   vocab_size: 260
   max_bytes: 32768          # 本体 (8k 本走 / 32k 拡張) の max_bytes 以上にする
-  # ~83M (BLT 本家は 100M / 14 層 / 512 次元 / 窓 512。論文の ablation では 50M 超で頭打ち)。
-  # 本体 1B の学習では毎 micro-step 全バイトに forward するので、コストは約 2×83M FLOP/byte。
+  # ~41.7M (6層。2GB比較から暫定採用。旧83Mは12層)。
+  # 本体 1B の学習では毎 micro-step 全バイトに forward するので、コストは約 2×41.7M FLOP/byte。
   hidden_size: 768
   num_heads: 12
   num_kv_heads: 4
   intermediate_size: 2304
-  num_hidden_layers: 12
+  num_hidden_layers: 6
   # 次バイト予測の不確かさは局所文脈でほぼ決まるので直近 512 byte だけを見る (BLT と同じ)。
   # 全文脈 causal より attention が ~1/8 (8k 系列) になり、学習/推論とも同じ窓で一致する。
   attention_window: 512

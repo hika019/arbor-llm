@@ -449,3 +449,23 @@ def test_run_downstream_loads_arbor_and_byte_lm_checkpoints_and_resolves_dtype(t
     assert isinstance(loaded_lm, ByteLM)
     assert meta_lm["global_step"] == 3
     assert dtype_lm == torch.float32
+
+
+def test_atomic_symlink_falls_back_to_reference_file_on_eopnotsupp(tmp_path, monkeypatch):
+    import errno
+    from src.checkpoint_paths import resolve_checkpoint_reference
+    from src.train.checkpoint import _atomic_symlink
+
+    step_dir = tmp_path / "step_0000000042"
+    step_dir.mkdir()
+
+    def raise_eopnotsupp(self, target):
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    monkeypatch.setattr(Path, "symlink_to", raise_eopnotsupp)
+    link = tmp_path / "latest"
+    _atomic_symlink(link, step_dir.name)
+
+    assert link.is_file() and not link.is_symlink()
+    assert resolve_checkpoint_reference(link) == step_dir.resolve()
+

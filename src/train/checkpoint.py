@@ -21,6 +21,7 @@ error. This keeps interrupted saves from destroying the last good checkpoint.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import random
@@ -384,11 +385,17 @@ def _atomic_symlink(link: Path, target_name: str) -> None:
     tmp = link.with_name(link.name + ".tmp")
     if tmp.exists() or tmp.is_symlink():
         tmp.unlink()
-    if os.name == "nt":
+    use_reference_file = os.name == "nt"
+    if not use_reference_file:
+        try:
+            tmp.symlink_to(target_name)
+        except OSError as exc:
+            if exc.errno not in {errno.EOPNOTSUPP, errno.ENOTSUP, errno.EPERM, errno.ENOSYS}:
+                raise
+            use_reference_file = True
+    if use_reference_file:
         tmp.write_text(json.dumps({"format": REFERENCE_FORMAT, "target": target_name}), encoding="utf-8")
         _fsync_file(tmp)
-    else:
-        tmp.symlink_to(target_name)
     _publish_move(tmp, link, replace=True)
     _fsync_dir(link.parent)
 

@@ -12,8 +12,8 @@
 run_name: arbor2_1b_8k_lowbit
 seed: 42
 
-# entropy 系の patching_mode で参照する。ByteLM の model 定義を
-# Arbor 側へ複製せず、このファイルから自動読込する。
+# entropy 系の patching_mode で参照する (暫定決定: 41M / 6層, checkpoints/entropy_lm/latest)。
+# ByteLM の model 定義を Arbor 側へ複製せず、このファイルから自動読込する。
 entropy_lm_config: entropy_lm.yaml
 
 model:
