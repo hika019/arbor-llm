@@ -549,6 +549,37 @@ def _adamw_update_eager(
     _apply_update(p, update, lr * wd, rounding)
 
 
+def weight_decay_param_split(
+    model: torch.nn.Module,
+    params: Iterable[torch.nn.Parameter] | None = None,
+) -> tuple[list[torch.nn.Parameter], list[torch.nn.Parameter]]:
+    """(weight decay 対象, no_decay 対象) に分離する (PROC-01).
+
+    no_decay 対象:
+      - 1D 以下 (RMSNorm / LayerNorm の weight, bias, global_bos 等)
+      - nn.Embedding の重み (byte_emb, HashNgramEmbedding の疎テーブル, ByteLM.embed)
+      - 名前が `.bias` / `bias` のパラメータ
+    """
+    no_decay_ids: set[int] = set()
+    for module in model.modules():
+        if isinstance(module, (torch.nn.Embedding, torch.nn.LayerNorm)):
+            for p in module.parameters(recurse=False):
+                no_decay_ids.add(id(p))
+    for name, p in model.named_parameters():
+        if p.ndim < 2 or name == "bias" or name.endswith(".bias"):
+            no_decay_ids.add(id(p))
+
+    source = list(model.parameters()) if params is None else list(params)
+    decay: list[torch.nn.Parameter] = []
+    no_decay: list[torch.nn.Parameter] = []
+    for p in source:
+        if id(p) in no_decay_ids or p.ndim < 2:
+            no_decay.append(p)
+        else:
+            decay.append(p)
+    return decay, no_decay
+
+
 def muon_param_split(model: torch.nn.Module) -> tuple[list[torch.nn.Parameter], list[torch.nn.Parameter]]:
     """(Muon 対象, AdamW 対象) に分ける。Muon 対象 = transformer Block 内の 2D 重み。
 
@@ -596,10 +627,12 @@ class Muon(torch.optim.Optimizer):
         betas: tuple[float, float] = (0.9, 0.95),
         eps: float = 1e-8,
         param_rounding: str = "stochastic",
+        adamw_no_decay_params: Iterable[torch.nn.Parameter] | None = None,
     ) -> None:
         self.param_rounding = resolve_param_rounding(param_rounding)
         muon_params = list(muon_params)
         adamw_params = list(adamw_params)
+        adamw_no_decay = list(adamw_no_decay_params) if adamw_no_decay_params is not None else []
         if not muon_params:
             raise ValueError("Muon: 対象 parameter (Block 内の 2D 重み) がありません")
         for p in muon_params:
@@ -622,10 +655,17 @@ class Muon(torch.optim.Optimizer):
         defaults = dict(
             lr=lr, weight_decay=weight_decay, momentum=momentum, nesterov=bool(nesterov),
             ns_steps=int(ns_steps), betas=tuple(betas), eps=eps, use_muon=False,
+            apply_weight_decay=True,
         )
-        groups = [dict(params=muon_params, use_muon=True)]
+        resolved_adamw_lr = adamw_lr if adamw_lr is not None else lr
+        groups = [dict(params=muon_params, use_muon=True, apply_weight_decay=True)]
         if adamw_params:
-            groups.append(dict(params=adamw_params, lr=adamw_lr if adamw_lr is not None else lr))
+            groups.append(dict(params=adamw_params, lr=resolved_adamw_lr, apply_weight_decay=True))
+        if adamw_no_decay:
+            groups.append(dict(
+                params=adamw_no_decay, lr=resolved_adamw_lr, weight_decay=0.0,
+                apply_weight_decay=False,
+            ))
         super().__init__(groups, defaults)
 
     def load_state_dict(self, state_dict: dict) -> None:
@@ -704,7 +744,7 @@ def resolve_state_precision(value: str | None) -> str:
 
 
 def _build_adamw(
-    params: list[torch.nn.Parameter],
+    params,
     *,
     state_precision: str,
     lr: float,
@@ -730,10 +770,29 @@ def _build_adamw(
     return AdamWFP32(params, backend=fp32_backend, **kwargs)
 
 
+def _build_decay_param_groups(
+    params: list[torch.nn.Parameter],
+    wd: float,
+    model: torch.nn.Module | None,
+    *,
+    exclude_no_decay: bool,
+):
+    """model が与えられたときは decay / no_decay に param_group を分離する (PROC-01)."""
+    if model is None or not exclude_no_decay:
+        return params
+    decay_params, no_decay_params = weight_decay_param_split(model, params)
+    groups: list[dict] = []
+    if decay_params:
+        groups.append({"params": decay_params, "weight_decay": wd, "apply_weight_decay": True})
+    if no_decay_params:
+        groups.append({"params": no_decay_params, "weight_decay": 0.0, "apply_weight_decay": False})
+    return groups
+
+
 def build_optimizer(
     params: Iterable[torch.nn.Parameter], cfg: dict, model: torch.nn.Module | None = None,
 ) -> torch.optim.Optimizer:
-    """`model` は muon の parameter 分担 (Block 内 2D 重み / それ以外) に使う。muon 以外は不要。"""
+    """`model` を渡すと decay / no_decay (1D norm / bias / Embedding) を分離する。muon は必須。"""
     params = list(params)
     if not params:
         raise ValueError("optimizer parameter list is empty")
@@ -743,6 +802,7 @@ def build_optimizer(
     eps = cfg.get("eps", 1e-8)
     wd = cfg.get("weight_decay", 0.0)
     cfg_precision = cfg.get("state_precision")
+    exclude_no_decay = bool(cfg.get("exclude_no_decay", True))
 
     if name == "muon":
         if model is None:
@@ -755,8 +815,12 @@ def build_optimizer(
         given = {id(p) for p in params}
         muon_params = [p for p in muon_params if id(p) in given]
         adamw_params = [p for p in adamw_params if id(p) in given]
+        if exclude_no_decay:
+            adamw_decay, adamw_no_decay = weight_decay_param_split(model, adamw_params)
+        else:
+            adamw_decay, adamw_no_decay = adamw_params, []
         return Muon(
-            muon_params, adamw_params,
+            muon_params, adamw_decay,
             lr=lr,
             momentum=float(cfg.get("muon_momentum", 0.95)),
             nesterov=bool(cfg.get("muon_nesterov", True)),
@@ -766,7 +830,12 @@ def build_optimizer(
             betas=betas,
             eps=eps,
             param_rounding=resolve_param_rounding(cfg.get("param_rounding")),
+            adamw_no_decay_params=adamw_no_decay,
         )
+
+    grouped_params = _build_decay_param_groups(
+        params, wd, model, exclude_no_decay=exclude_no_decay,
+    )
 
     if name == "lion":
         if cfg_precision is not None:
@@ -779,13 +848,13 @@ def build_optimizer(
             )
         state_dtype_name = cfg.get("state_dtype")
         state_dtype = getattr(torch, state_dtype_name) if state_dtype_name else None
-        return Lion(params, lr=lr, betas=betas, weight_decay=wd, state_dtype=state_dtype)
+        return Lion(grouped_params, lr=lr, betas=betas, weight_decay=wd, state_dtype=state_dtype)
 
     if name != "adamw":
         raise ValueError(f"unknown optimizer: {name} (choices: adamw | muon | lion)")
 
     return _build_adamw(
-        params,
+        grouped_params,
         state_precision=resolve_state_precision(cfg_precision),
         lr=lr,
         betas=betas,
@@ -822,6 +891,9 @@ class WeightDecaySwitchLR(torch.optim.lr_scheduler.LambdaLR):
     def _apply_weight_decay(self) -> None:
         wd = self._wd_after if self._in_decay(self.last_epoch) else self._wd_before
         for group in self.optimizer.param_groups:
+            if not group.get("apply_weight_decay", True):
+                group["weight_decay"] = 0.0
+                continue
             group["weight_decay"] = wd
 
     def step(self, epoch=None):  # type: ignore[override]

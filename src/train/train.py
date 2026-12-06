@@ -650,6 +650,7 @@ def evaluate_validation(
         else nullcontext()
     )
     try:
+        domain_bpbs: list[float] = []
         for domain, loader in loaders.items():
             if batch_cache is not None and domain in batch_cache:
                 batches: list[dict[str, torch.Tensor]] = batch_cache[domain]
@@ -704,12 +705,15 @@ def evaluate_validation(
             # Existing bpb keys now mean raw bytes. Old objective is explicit.
             if domain_sums["raw_byte_count"]:
                 results[f"{domain}_bpb"] = finalized["raw_byte_bpb"]
+                domain_bpbs.append(finalized["raw_byte_bpb"])
             for key, value in domain_sums.items():
                 totals[key] = totals.get(key, 0.0) + value
         aggregate = finalize_byte_metrics(totals)
         results.update({f"mean_{k}": v for k, v in aggregate.items()})
         if "raw_byte_bpb" in aggregate:
             results["mean_bpb"] = aggregate["raw_byte_bpb"]
+        if domain_bpbs:
+            results["macro_mean_bpb"] = sum(domain_bpbs) / len(domain_bpbs)
         return results
     finally:
         if was_training:
@@ -1670,6 +1674,19 @@ def main() -> int:
 
     # ---- optimizer / scheduler ----
     optimizer = build_optimizer(model.parameters(), cfg["optim"], model=base_model)
+    decay_numel = sum(
+        p.numel() for g in optimizer.param_groups if g.get("apply_weight_decay", True)
+        for p in g["params"] if p.requires_grad
+    )
+    no_decay_numel = sum(
+        p.numel() for g in optimizer.param_groups if not g.get("apply_weight_decay", True)
+        for p in g["params"] if p.requires_grad
+    )
+    print(
+        f"[train] optimizer={cfg['optim'].get('optimizer', 'adamw')} "
+        f"groups={len(optimizer.param_groups)} "
+        f"decay_params={decay_numel / 1e6:.2f}M no_decay_params={no_decay_numel / 1e6:.2f}M"
+    )
     timing_mark("optimizer_created", device)
     # batch size warmup: accum が定常値未満の区間は lr を √(accum/final) 倍する
     accum_schedule = GradAccumSchedule.from_speed_cfg(cfg["speed"])

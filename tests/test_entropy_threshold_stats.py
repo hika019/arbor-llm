@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
 import torch
 
 from src.model.arbor import compute_patch_starts
@@ -33,6 +34,53 @@ def test_stats_counts_patch_lengths_caps_and_row_bytes():
     assert st["len_max"] == 6
     uncapped = module.stats([batch], seq_patches=3, soft_len=None, frame=10)
     assert uncapped["capped_patches"] == 0.0 and uncapped["capped_bytes"] == 0.0
+    assert "bucket_pad" in uncapped and "patch_over_frame" in uncapped
+
+
+def test_abstraction_stats_separates_boundary_and_inside_entropy_by_source():
+    module = _module()
+    # Lane 0 (predictable / low entropy): single high-entropy spike at p=5 (ent[4]=3.0)
+    ids0 = torch.full((10,), 65, dtype=torch.long)
+    ent0 = torch.full((10,), 0.5, dtype=torch.float32)
+    ent0[4] = 3.0  # triggers boundary at p=5
+    # Lane 1 (dense / high entropy): triggers at p=2, 4, 6, 8
+    ids1 = torch.full((10,), 66, dtype=torch.long)
+    ent1 = torch.tensor([0.4, 3.2, 0.4, 3.2, 0.4, 3.2, 0.4, 3.2, 0.4, 0.4], dtype=torch.float32)
+
+    st = module.abstraction_stats(
+        {0: (ids0, ent0, None), 1: (ids1, ent1, None)},
+        mode="entropy",
+        threshold=2.0,
+        min_len=1,
+        max_len=None,
+        eos_token_id=2,
+        frame=16,
+        source_names={0: "easy", 1: "hard"},
+    )
+    # Boundary entropy must exceed interior entropy (abstraction contrast > 0)
+    assert st["h_boundary_nats"] > st["h_inside_nats"]
+    assert st["h_contrast_nats"] > 2.0
+    assert st["patch_over_frame"] == 0.0
+    # Dynamic compute allocation: harder domain gets shorter patches (more patches/KB)
+    assert st["by_source"]["easy"]["bytes_per_patch"] == pytest.approx(5.0)
+    assert st["by_source"]["hard"]["bytes_per_patch"] == pytest.approx(2.0)
+    assert st["by_source"]["hard"]["patches_per_kb"] > st["by_source"]["easy"]["patches_per_kb"]
+
+
+def test_bucket_pad_uses_smallest_fitting_bucket():
+    module = _module()
+    starts = torch.zeros(1, 16, dtype=torch.bool)
+    starts[0, [0, 3]] = True  # 2 patches, 6 bytes total
+    batch = {
+        "input_ids": torch.zeros(1, 16),
+        "patch_starts": starts,
+        "n_bytes": torch.tensor([6]),
+        "n_patches": torch.tensor([2]),
+    }
+    st = module.stats([batch], seq_patches=2, soft_len=None, frame=16, byte_buckets=[8, 12, 16])
+    # Flat frame=16 -> pad = 1 - 6/16 = 0.625; bucket=8 -> pad = 1 - 6/8 = 0.25
+    assert st["frame_pad"] == pytest.approx(10 / 16)
+    assert st["bucket_pad"] == pytest.approx(2 / 8)
 
 
 def test_patch_starts_begin_at_position_zero():

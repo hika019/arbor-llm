@@ -1490,6 +1490,23 @@ class ArborModel(nn.Module):
             self.entropy_model.eval()
         return self
 
+    def to(self, *args, **kwargs) -> "ArborModel":
+        """凍結 entropy_model の重みは本体 param_dtype によらず FP32 で保持する (PROC-04)."""
+        device, dtype, non_blocking, _ = torch._C._nn._parse_to(*args, **kwargs)
+        if self.entropy_model is None or dtype is None or dtype == torch.float32:
+            return super().to(*args, **kwargs)
+        em = self.entropy_model
+        self.entropy_model = None
+        try:
+            super().to(*args, **kwargs)
+        finally:
+            self.entropy_model = em
+        if device is not None:
+            em.to(device=device, dtype=torch.float32, non_blocking=non_blocking)
+        else:
+            em.to(dtype=torch.float32, non_blocking=non_blocking)
+        return self
+
     # ------------------------------------------------------------- pieces
     def _byte_doc_ids(self, input_ids: torch.Tensor, is_byte: torch.Tensor | None = None) -> torch.Tensor:
         """各バイトが属する文書番号 (B, T) を返す.
@@ -1825,7 +1842,9 @@ class ArborByteGenerator:
         ent = rest = None
         if cfg.patching_mode in ENTROPY_MODES:
             lm = m.entropy_model
-            x = lm.embed(xids).to(self.dtype)
+            x = lm.embed(xids)
+            if torch.is_autocast_enabled(self.device.type):
+                x = x.to(torch.get_autocast_dtype(self.device.type))
             lm_caches = []
             for layer in lm.layers:
                 cache = self._new_cache()
@@ -2048,7 +2067,8 @@ class ArborByteGenerator:
     def _advance_entropy_lm(self, byte_id: int, pos: int) -> None:
         lm = self.m.entropy_model
         x = lm.embed(torch.tensor([[byte_id]], dtype=torch.long, device=self.device))
-        x = x.to(self.dtype)
+        if torch.is_autocast_enabled(self.device.type):
+            x = x.to(torch.get_autocast_dtype(self.device.type))
         for layer, cache in zip(lm.layers, self.lm_caches):
             if lm.attention_window is not None:
                 cache.trim(max(0, lm.attention_window - 1))

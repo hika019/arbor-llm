@@ -56,4 +56,5 @@ nohup.out
 !arbor_training_efficiency_notes.md
 !arbor_attention_time_20260914.md
 !docs/development_review_20261204.md
+!docs/arbor_1b_training_eval_audit_20261206.md
 !docs/entropy_lm/*.md

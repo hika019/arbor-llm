@@ -131,18 +131,29 @@ class CheckpointManager:
             shutil.rmtree(tmp_dir)
         tmp_dir.mkdir(parents=True)
 
-        # ---- synchronous snapshot phase: clone every live GPU/optimizer ----
-        # tensor to CPU now, before returning control to the caller. Everything
-        # captured below is a detached copy, so the background thread below
-        # (or the synchronous path) never touches tensors the training loop
-        # might mutate in-place afterwards (e.g. optimizer.step()).
-        weights = {
-            k: v.detach().to("cpu", copy=True).contiguous()
-            for k, v in model.state_dict().items()
-        }
-        optimizer_state = _cpu_snapshot(optimizer.state_dict())
-        scheduler_state = _cpu_snapshot(scheduler.state_dict()) if scheduler is not None else None
-        dataloader_state_cpu = _cpu_snapshot(dataloader_state) if dataloader_state is not None else None
+        use_async = self.async_save and not is_final and not force_sync
+
+        if use_async:
+            # ---- synchronous snapshot phase: clone every live GPU/optimizer ----
+            # tensor to CPU now, before returning control to the caller. Everything
+            # captured below is a detached copy, so the background thread below
+            # never touches tensors the training loop might mutate in-place
+            # afterwards (e.g. optimizer.step()).
+            weights = {
+                k: v.detach().to("cpu", copy=True).contiguous()
+                for k, v in model.state_dict().items()
+            }
+            optimizer_state = _cpu_snapshot(optimizer.state_dict())
+            scheduler_state = _cpu_snapshot(scheduler.state_dict()) if scheduler is not None else None
+            dataloader_state_cpu = _cpu_snapshot(dataloader_state) if dataloader_state is not None else None
+        else:
+            # 同期保存 (async_save=False / is_final / force_sync) では学習ループが
+            # 停止しているため、12GB 級の重み・FP32 optimizer state を CPU RAM へ
+            # 同時複製せずそのままストリーム書き出ししてホスト OOM を防ぐ。
+            weights = {k: v.detach().contiguous() for k, v in model.state_dict().items()}
+            optimizer_state = optimizer.state_dict()
+            scheduler_state = scheduler.state_dict() if scheduler is not None else None
+            dataloader_state_cpu = dataloader_state
         rng_state = _snapshot_rng()
         saved_meta = meta.to_dict()
         saved_meta["created_at_utc"] = datetime.now(timezone.utc).isoformat()
@@ -184,7 +195,7 @@ class CheckpointManager:
             except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
                 self._thread_exc.append(exc)
 
-        if self.async_save and not is_final and not force_sync:
+        if use_async:
             self._thread = threading.Thread(target=write_and_publish, daemon=False)
             self._thread.start()
         else:

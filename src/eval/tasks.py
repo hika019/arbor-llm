@@ -39,8 +39,24 @@ class MCTask:
     num_fewshot: int = 0
 
 
+# 下流評価データセットの確定 revision (PROC-06: 上流更新によるサイレント変化を防止)
+TASK_REVISIONS: dict[str, str] = {
+    "sbintuitions/JCommonsenseQA": "b72d3115609bed00c386701fcb40234a1fd08c7a",
+    "Muennighoff/xwinograd": "90b619ef5278605cd4f572e3e8506ab16afd44f2",
+    "Rowan/hellaswag": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+    "allenai/ai2_arc": "210d026faf9955653af8916fad021475a3f00453",
+    "allenai/openbookqa": "388097ea7776314e93a529163e0fea805b8a6454",
+    "allenai/sciq": "2c94ad3e1aafab77146f384e23536f97a4849815",
+    "allenai/winogrande": "01e74176c63542e6b0bcb004dcdea22d94fb67b5",
+}
+
+
 def _jcommonsenseqa(split: str) -> list[MCDoc]:
-    ds = load_dataset("sbintuitions/JCommonsenseQA", split=split)
+    ds = load_dataset(
+        "sbintuitions/JCommonsenseQA",
+        split=split,
+        revision=TASK_REVISIONS["sbintuitions/JCommonsenseQA"],
+    )
     docs = []
     for row in ds:
         choices = [str(row[f"choice{i}"]) for i in range(5)]
@@ -58,7 +74,11 @@ def _hellaswag_clean(text: str) -> str:
 
 def _hellaswag(split: str) -> list[MCDoc]:
     docs = []
-    for row in load_dataset("Rowan/hellaswag", split=split):
+    for row in load_dataset(
+        "Rowan/hellaswag",
+        split=split,
+        revision=TASK_REVISIONS["Rowan/hellaswag"],
+    ):
         ctx = row["ctx_a"] + " " + row["ctx_b"].capitalize()
         context = _hellaswag_clean(row["activity_label"] + ": " + ctx)
         docs.append(MCDoc(
@@ -71,7 +91,12 @@ def _hellaswag(split: str) -> list[MCDoc]:
 def _arc(config: str) -> Callable[[str], list[MCDoc]]:
     def load(split: str) -> list[MCDoc]:
         docs = []
-        for row in load_dataset("allenai/ai2_arc", config, split=split):
+        for row in load_dataset(
+            "allenai/ai2_arc",
+            config,
+            split=split,
+            revision=TASK_REVISIONS["allenai/ai2_arc"],
+        ):
             labels = list(row["choices"]["label"])
             docs.append(MCDoc(
                 question=row["question"], context=f"Question: {row['question']}\nAnswer:",
@@ -84,7 +109,12 @@ def _arc(config: str) -> Callable[[str], list[MCDoc]]:
 
 def _openbookqa(split: str) -> list[MCDoc]:
     docs = []
-    for row in load_dataset("allenai/openbookqa", "main", split=split):
+    for row in load_dataset(
+        "allenai/openbookqa",
+        "main",
+        split=split,
+        revision=TASK_REVISIONS["allenai/openbookqa"],
+    ):
         labels = list(row["choices"]["label"])
         docs.append(MCDoc(
             question=row["question_stem"], context=row["question_stem"],
@@ -96,7 +126,11 @@ def _openbookqa(split: str) -> list[MCDoc]:
 
 def _sciq(split: str) -> list[MCDoc]:
     docs = []
-    for row in load_dataset("allenai/sciq", split=split):
+    for row in load_dataset(
+        "allenai/sciq",
+        split=split,
+        revision=TASK_REVISIONS["allenai/sciq"],
+    ):
         choices = [row["distractor1"], row["distractor2"], row["distractor3"], row["correct_answer"]]
         docs.append(MCDoc(
             question=row["question"],
@@ -110,7 +144,12 @@ def _winograd(path: str, config: str, space: bool) -> Callable[[str], list[MCDoc
     """空欄 "_" に選択肢を入れた前半を context、共通の後半を continuation として採点 (lm-eval 準拠)."""
     def load(split: str) -> list[MCDoc]:
         docs = []
-        for row in load_dataset(path, config, split=split):
+        for row in load_dataset(
+            path,
+            config,
+            split=split,
+            revision=TASK_REVISIONS[path],
+        ):
             sent = row["sentence"]
             idx = sent.index("_")
             rest = sent[idx + 1:].strip()

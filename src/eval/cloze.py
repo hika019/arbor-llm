@@ -47,7 +47,12 @@ def _lambada() -> list[ClozeDoc]:
     from datasets import load_dataset
 
     docs = []
-    for row in load_dataset("EleutherAI/lambada_openai", "default", split="test"):
+    for row in load_dataset(
+        "EleutherAI/lambada_openai",
+        "default",
+        split="test",
+        revision="900124bf3b8235c6daf21033af9948b3f07346c4",
+    ):
         text = row["text"]
         head, last = text.rsplit(" ", 1)
         docs.append(ClozeDoc(context=head, target=" " + last))
@@ -112,11 +117,27 @@ def _repeat(source: str, far: bool, n_docs: int = 300, seed: int = 3) -> Callabl
 def _passages(source: str) -> list[str]:
     """反復テスト用の自然文 (300〜1200 byte)。en = LAMBADA、ja = JCommonsenseQA の質問を連結."""
     from datasets import load_dataset
+    from src.eval.tasks import TASK_REVISIONS
 
     if source == "en":
-        texts = [r["text"] for r in load_dataset("EleutherAI/lambada_openai", "default", split="test")]
+        texts = [
+            r["text"]
+            for r in load_dataset(
+                "EleutherAI/lambada_openai",
+                "default",
+                split="test",
+                revision="900124bf3b8235c6daf21033af9948b3f07346c4",
+            )
+        ]
         return [t for t in texts if 300 <= len(t.encode()) <= 1200][:300]
-    qs = [r["question"] for r in load_dataset("sbintuitions/JCommonsenseQA", split="validation")]
+    qs = [
+        r["question"]
+        for r in load_dataset(
+            "sbintuitions/JCommonsenseQA",
+            split="validation",
+            revision=TASK_REVISIONS["sbintuitions/JCommonsenseQA"],
+        )
+    ]
     return ["".join(qs[i:i + 12]) for i in range(0, len(qs) - 12, 12)][:300]
 
 
