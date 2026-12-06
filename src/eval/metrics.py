@@ -12,17 +12,17 @@ import torch.nn.functional as F
 
 
 def byte_metric_sums(logits: torch.Tensor, labels: torch.Tensor, *, inputs=None,
-                     patch_starts=None) -> dict[str, torch.Tensor]:
+                     patch_starts=None, eos_token_id: int = 2, byte_offset: int = 4) -> dict[str, torch.Tensor]:
     losses = F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten(),
                             ignore_index=-100, reduction="none").reshape_as(labels)
     valid = labels != -100
-    raw = (labels >= 4) & (labels < 260)
+    raw = (labels >= byte_offset) & (labels < byte_offset + 256)
     sums = dict(raw_byte_nll=(losses * raw).sum(), raw_byte_count=raw.sum(),
                 objective_nll=(losses * valid).sum(), objective_count=valid.sum())
     positions = torch.arange(labels.size(1), device=labels.device).expand_as(labels)
     groups = {}
     if inputs is not None:
-        reset = F.pad(inputs[:, :-1] == 2, (1, 0), value=True)
+        reset = F.pad(inputs[:, :-1] == eos_token_id, (1, 0), value=True)
         distance = positions - torch.where(reset, positions, 0).cummax(1).values
         for lo, hi, name in ((0, 128, "0_127"), (128, 512, "128_511"), (512, None, "512_plus")):
             groups[f"raw_context_{name}"] = (distance >= lo) & ((distance < hi) if hi else True)

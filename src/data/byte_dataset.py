@@ -196,7 +196,14 @@ class ByteStreamDataset(IterableDataset):
                  sft_add_eos: bool = True,
                  contiguous: bool = False,
                  exclude_doc_hashes: frozenset[bytes] | None = None,
-                 resume_mode: str = "best_effort") -> None:
+                 resume_mode: str = "best_effort",
+                 data_files: Any = None,
+                 text_filter: Any = None,
+                 min_score: float | None = None,
+                 score_column: str | None = None,
+                 conversation_column: str | None = None,
+                 max_epochs: int | None = None,
+                 prepare: str | None = None) -> None:
         """byte_offset: バイト値 b を token id (b + offset) に写す.
 
         BLT は 0..3 を BOE/BOS/EOS/BPE の特殊 ID として使い, 生バイトは
@@ -225,6 +232,13 @@ class ByteStreamDataset(IterableDataset):
         self.text_column = text_column
         self.name = name
         self.revision = revision
+        self.data_files = data_files
+        self.text_filter = text_filter
+        self.min_score = min_score
+        self.score_column = score_column
+        self.conversation_column = conversation_column
+        self.max_epochs = max_epochs
+        self.prepare = prepare
         self.byte_offset = byte_offset
         self.packing = packing
         self.eos_token_id = eos_token_id
@@ -265,7 +279,11 @@ class ByteStreamDataset(IterableDataset):
                     self.resume_manifest["file_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             else:
                 import re
-                specs = self.sources or [{"revision": self.revision}]
+                specs = self.sources or [{
+                    "revision": self.revision,
+                    "data_files": self.data_files,
+                    "prepare": self.prepare,
+                }]
                 for spec in specs:
                     if spec.get("local_manifest"):
                         manifest_path = Path(spec["local_manifest"]).resolve()
@@ -477,7 +495,7 @@ class ByteStreamDataset(IterableDataset):
         if not self.sources:
             ds = _one(
                 self.source, self.name, self.text_column, self.split,
-                self.revision, self.skip_samples,
+                self.revision, self.skip_samples, self.data_files,
             )
             if self.shuffle_buffer > 0:
                 ds = (StatefulShuffle(ds, self.shuffle_buffer, self.seed) if self.resume_mode == "exact"
@@ -515,14 +533,26 @@ class ByteStreamDataset(IterableDataset):
         """Return per-source HF streams normalized to a ``text`` column."""
         import datasets  # noqa: F401 - 未インストール検出 (ImportError) 用
 
-        specs = self.sources or [{
+        single_spec: dict[str, Any] = {
             "path": self.source,
             "name": self.name,
             "revision": self.revision,
             "text_column": self.text_column,
             "split": self.split,
             "weight_bytes": 1.0,
-        }]
+        }
+        for key, val in (
+            ("data_files", self.data_files),
+            ("text_filter", self.text_filter),
+            ("min_score", self.min_score),
+            ("score_column", self.score_column),
+            ("conversation_column", self.conversation_column),
+            ("max_epochs", self.max_epochs),
+            ("prepare", self.prepare),
+        ):
+            if val is not None:
+                single_spec[key] = val
+        specs = self.sources or [single_spec]
         def build_one(idx: int, s: dict[str, Any]):
             t0 = time.perf_counter()
             ds = _load_hf_streaming(s["path"], s.get("name"), s.get("split", self.split), s)
@@ -808,12 +838,14 @@ class ByteStreamDataset(IterableDataset):
             self._state.extra["document_pack_states"] = document_pack_states
 
         def next_doc_bytes() -> bytes | None:
+            max_epochs = specs[source_idx].get("max_epochs")
+            if max_epochs is not None and source_epochs[source_idx] >= int(max_epochs):
+                return None
             while True:
                 try:
                     row = next(source_iters[source_idx])
                 except StopIteration:
                     source_epochs[source_idx] += 1
-                    max_epochs = specs[source_idx].get("max_epochs")
                     if max_epochs is not None and source_epochs[source_idx] >= int(max_epochs):
                         return None
                     source_iters[source_idx] = _restart_stream_next_epoch(streams[source_idx])
@@ -1012,6 +1044,13 @@ def build_byte_dataloader(
         contiguous=cfg.get("contiguous", False),
         exclude_doc_hashes=exclude_doc_hashes,
         resume_mode=cfg.get("resume_mode", "best_effort"),
+        data_files=cfg.get("data_files"),
+        text_filter=cfg.get("text_filter"),
+        min_score=cfg.get("min_score"),
+        score_column=cfg.get("score_column"),
+        conversation_column=cfg.get("conversation_column"),
+        max_epochs=cfg.get("max_epochs"),
+        prepare=cfg.get("prepare"),
     )
     ds.verbose = split == "train"
     num_workers = cfg.get("num_workers", 4)
@@ -1026,7 +1065,7 @@ def build_byte_dataloader(
         batch_size=cfg.get("micro_batch_size", 4),
         num_workers=num_workers,
         pin_memory=cfg.get("pin_memory", True),
-        drop_last=True,
+        drop_last=bool(cfg.get("drop_last", split == "train")),
     )
     if num_workers > 0:
         kwargs["prefetch_factor"] = cfg.get("prefetch_factor", 4)

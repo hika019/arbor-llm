@@ -40,14 +40,29 @@ def score_completion(
     if not target_ids:
         raise ValueError("target must not be empty")
 
-    full = prompt_ids + target_ids
-    x = torch.tensor([full[:-1]], dtype=torch.long, device=device)
-    labels = torch.tensor(full[1:], dtype=torch.long, device=device)
+    cfg = getattr(model, "cfg", None)
+    max_bytes = getattr(cfg, "max_bytes", None)
+    if max_bytes is not None:
+        max_bytes = int(max_bytes)
+        if len(target_ids) > max_bytes:
+            raise ValueError(f"target ({len(target_ids)} bytes) exceeds model max_bytes={max_bytes}")
+        if len(prompt_ids) + len(target_ids) - 1 > max_bytes:
+            prompt_ids = prompt_ids[-(max_bytes + 1 - len(target_ids)):]
 
-    use_autocast = dtype in (torch.bfloat16, torch.float16)
-    ctx = torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else torch.no_grad()
-    with ctx:
-        logits = model(x).logits[0].float()
+    was_training = model.training
+    model.eval()
+    try:
+        full = prompt_ids + target_ids
+        x = torch.tensor([full[:-1]], dtype=torch.long, device=device)
+        labels = torch.tensor(full[1:], dtype=torch.long, device=device)
+
+        use_autocast = dtype in (torch.bfloat16, torch.float16)
+        ctx = torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else torch.no_grad()
+        with ctx:
+            logits = model(x).logits[0].float()
+    finally:
+        if was_training:
+            model.train()
 
     valid_start = len(prompt_ids) - 1
     valid_logits = logits[valid_start : valid_start + len(target_ids)]

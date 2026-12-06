@@ -862,11 +862,16 @@ def build_scheduler(
         return lo + (hi - lo) * 0.5 * (1.0 + math.cos(math.pi * p))
 
     if name == "cosine_warmup":
-        p0 = progress(warmup)
+        static_p0 = progress(warmup) if warmup > 0 else 0.0
+        byte_clock_p0 = warmup > 0 and static_p0 == progress(0)
+        captured_p0: list[float | None] = [None if byte_clock_p0 else static_p0]
 
         def lr_lambda(step: int) -> float:
             if step < warmup:
                 return step / max(1, warmup)
+            if captured_p0[0] is None:
+                captured_p0[0] = progress(step) if step == warmup else 0.0
+            p0 = captured_p0[0]
             p = (progress(step) - p0) / max(1e-9, decay_end_ratio - p0)
             return cosine(min(1.0, max(0.0, p)), 1.0, min_ratio)
 

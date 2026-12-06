@@ -22,6 +22,7 @@ BitNet の活性量子化は per-token absmax + round() で、丸め境界をま
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from dataclasses import dataclass
 
@@ -32,6 +33,41 @@ from src.eval.tasks import MCDoc, format_doc
 from src.infer.generate import BYTE_OFFSET
 
 PAD_ID = 3
+
+
+def _model_max_bytes(model: torch.nn.Module) -> int | None:
+    cfg = getattr(model, "cfg", None)
+    max_bytes = getattr(cfg, "max_bytes", None)
+    return int(max_bytes) if max_bytes is not None else None
+
+
+def _model_pad_id(model: torch.nn.Module) -> int:
+    cfg = getattr(model, "cfg", None)
+    return int(getattr(cfg, "pad_token_id", PAD_ID))
+
+
+def _forward_fixed_logits(
+    model: torch.nn.Module,
+    x: torch.Tensor,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Run forward with fixed global patch axis K=seq_patches when possible.
+
+    For entropy-patched BitNet models, passing explicit ``patch_starts`` keeps
+    the global GEMM shape fixed at ``(B, seq_patches)`` across batches so that
+    batch composition cannot shift BitNet rounding (order invariance).
+    """
+    use_autocast = dtype in (torch.bfloat16, torch.float16)
+    ctx = torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else nullcontext()
+    with ctx:
+        if hasattr(model, "compute_patch_starts") and hasattr(model, "cfg"):
+            patch_starts = model.compute_patch_starts(x)
+            max_p = int(patch_starts.sum(1).max().item()) if x.size(0) > 0 and x.size(1) > 0 else 0
+            if max_p <= int(model.cfg.seq_patches):
+                return model(x, patch_starts).logits
+        return model(x).logits
 
 
 @dataclass
@@ -49,15 +85,31 @@ def _ids(text: str) -> list[int]:
     return [b + BYTE_OFFSET for b in text.encode("utf-8")]
 
 
-def _build_seqs(docs: list[MCDoc], prefix: str) -> list[_Seq]:
+def _build_seqs(
+    docs: list[MCDoc], prefix: str, *, max_bytes: int | None = None,
+) -> list[_Seq]:
+    if not docs:
+        raise ValueError("docs must not be empty")
     seqs: list[_Seq] = []
     for d_i, doc in enumerate(docs):
+        if len(doc.choices) < 2:
+            raise ValueError(f"doc {d_i} must have at least 2 choices")
         for c_i in range(len(doc.choices)):
             context, continuation = format_doc(doc, c_i)
             ctx_ids = _ids(prefix + context)
             tgt_ids = _ids(continuation)
+            if not ctx_ids:
+                raise ValueError(f"empty context in doc {d_i}")
             if not tgt_ids:
                 raise ValueError(f"empty choice in doc {d_i}")
+            if max_bytes is not None:
+                if len(tgt_ids) > max_bytes:
+                    raise ValueError(
+                        f"choice target ({len(tgt_ids)} bytes) exceeds model max_bytes={max_bytes} in doc {d_i}"
+                    )
+                if len(ctx_ids) + len(tgt_ids) - 1 > max_bytes:
+                    keep_ctx = max_bytes + 1 - len(tgt_ids)
+                    ctx_ids = ctx_ids[-keep_ctx:]
             seqs.append(
                 _Seq(
                     doc_idx=d_i,
@@ -70,14 +122,18 @@ def _build_seqs(docs: list[MCDoc], prefix: str) -> list[_Seq]:
     return seqs
 
 
-def _fixed_width(seqs: list[_Seq], patch_size: int) -> int:
+def _fixed_width(seqs: list[_Seq], patch_size: int, *, max_bytes: int | None = None) -> int:
     """全 seq を通す固定幅 W (= x の系列長)。patch_size の倍数に切り上げる.
 
     W を patch_size の倍数にしておくと model 側の内部 pad が 0 になり、
     patch 数 k = W / patch_size が全 forward で一定になる。
     """
     longest = max(len(s.ids) for s in seqs) - 1
-    return math.ceil(longest / patch_size) * patch_size
+    ps = max(1, int(patch_size))
+    width = math.ceil(longest / ps) * ps
+    if max_bytes is not None:
+        width = min(width, max_bytes)
+    return width
 
 
 @torch.inference_mode()
@@ -94,7 +150,8 @@ def _score_fixed(
 
     batch が batch_size に満たない場合はダミー行で埋める (結果は捨てる)。
     """
-    x = torch.full((batch_size, width), PAD_ID, dtype=torch.long)
+    pad_id = _model_pad_id(model)
+    x = torch.full((batch_size, width), pad_id, dtype=torch.long)
     labels = torch.full((batch_size, width), -100, dtype=torch.long)
     for i, s in enumerate(batch):
         inp = s.ids[:-1]
@@ -104,10 +161,7 @@ def _score_fixed(
     x = x.to(device, non_blocking=True)
     labels = labels.to(device, non_blocking=True)
 
-    use_autocast = dtype in (torch.bfloat16, torch.float16)
-    ctx = torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else torch.no_grad()
-    with ctx:
-        logits = model(x).logits
+    logits = _forward_fixed_logits(model, x, device=device, dtype=dtype)
     logits = logits[:, :width].float()
 
     losses = F.cross_entropy(
@@ -125,7 +179,7 @@ def _score_all(
     batch_size: int,
     patch_size: int,
 ) -> dict[tuple[int, int], float]:
-    width = _fixed_width(seqs, patch_size)
+    width = _fixed_width(seqs, patch_size, max_bytes=_model_max_bytes(model))
     out: dict[tuple[int, int], float] = {}
     for i in range(0, len(seqs), batch_size):
         chunk = seqs[i : i + batch_size]
@@ -183,7 +237,7 @@ def evaluate_mc(
     was_training = model.training
     model.eval()
     try:
-        seqs = _build_seqs(docs, prefix)
+        seqs = _build_seqs(docs, prefix, max_bytes=_model_max_bytes(model))
         total_nll = _score_all(model, seqs, device=device, dtype=dtype,
                                batch_size=batch_size, patch_size=patch_size)
         n_bytes = {(s.doc_idx, s.choice_idx): s.n_target for s in seqs}
@@ -211,30 +265,35 @@ def selftest(
     - shape: batch_size を変えると採点値がどれだけ動くか
       = このモデル固有の「形状ノイズ」。checkpoint 間の差がこれ未満なら判定不能。
     """
+    was_training = model.training
     model.eval()
-    seqs = _build_seqs(docs, prefix)
-    base = _score_all(model, seqs, device=device, dtype=dtype,
-                      batch_size=batch_size, patch_size=patch_size)
+    try:
+        seqs = _build_seqs(docs, prefix, max_bytes=_model_max_bytes(model))
+        base = _score_all(model, seqs, device=device, dtype=dtype,
+                          batch_size=batch_size, patch_size=patch_size)
 
-    shuffled = list(reversed(seqs))
-    perm = _score_all(model, shuffled, device=device, dtype=dtype,
-                      batch_size=batch_size, patch_size=patch_size)
-    order_gap = max(abs(base[k] - perm[k]) for k in base)
+        shuffled = list(reversed(seqs))
+        perm = _score_all(model, shuffled, device=device, dtype=dtype,
+                          batch_size=batch_size, patch_size=patch_size)
+        order_gap = max(abs(base[k] - perm[k]) for k in base)
 
-    other_b = batch_size + 1
-    alt = _score_all(model, seqs, device=device, dtype=dtype,
-                     batch_size=other_b, patch_size=patch_size)
-    shape_gap = max(abs(base[k] - alt[k]) for k in base)
+        other_b = batch_size + 1
+        alt = _score_all(model, seqs, device=device, dtype=dtype,
+                         batch_size=other_b, patch_size=patch_size)
+        shape_gap = max(abs(base[k] - alt[k]) for k in base)
 
-    n_bytes = {(s.doc_idx, s.choice_idx): s.n_target for s in seqs}
-    m_base = _metrics(docs, base, n_bytes)
-    m_alt = _metrics(docs, alt, n_bytes)
-    return {
-        "order_gap_nats": order_gap,
-        "shape_gap_nats": shape_gap,
-        "margin_at_b": m_base["margin"],
-        "margin_at_b_plus_1": m_alt["margin"],
-        "margin_shape_noise": abs(m_base["margin"] - m_alt["margin"]),
-        "acc_at_b": m_base["acc"],
-        "acc_at_b_plus_1": m_alt["acc"],
-    }
+        n_bytes = {(s.doc_idx, s.choice_idx): s.n_target for s in seqs}
+        m_base = _metrics(docs, base, n_bytes)
+        m_alt = _metrics(docs, alt, n_bytes)
+        return {
+            "order_gap_nats": order_gap,
+            "shape_gap_nats": shape_gap,
+            "margin_at_b": m_base["margin"],
+            "margin_at_b_plus_1": m_alt["margin"],
+            "margin_shape_noise": abs(m_base["margin"] - m_alt["margin"]),
+            "acc_at_b": m_base["acc"],
+            "acc_at_b_plus_1": m_alt["acc"],
+        }
+    finally:
+        if was_training:
+            model.train()

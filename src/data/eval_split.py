@@ -18,7 +18,7 @@ def domain_spec(domain_cfg: dict[str, Any], validation_cfg: dict[str, Any], data
     batches = int(validation_cfg.get("max_batches", 16))
     micro = int(validation_cfg.get("micro_batch_size") or data_cfg["micro_batch_size"])
     context = int(domain_cfg.get("context_length", data_cfg["context_length"]))
-    return {
+    spec: dict[str, Any] = {
         "source": domain_cfg["source"],
         "name": domain_cfg.get("name"),
         "revision": domain_cfg.get("revision"),
@@ -27,6 +27,10 @@ def domain_spec(domain_cfg: dict[str, Any], validation_cfg: dict[str, Any], data
         "skip_samples": int(domain_cfg.get("skip_samples", 0)),
         "bytes": 2 * batches * micro * context,
     }
+    for optional_key in ("data_files", "conversation_column", "min_score", "score_column", "text_filter"):
+        if domain_cfg.get(optional_key) is not None:
+            spec[optional_key] = domain_cfg[optional_key]
+    return spec
 
 
 def eval_doc_hashes(
@@ -34,6 +38,11 @@ def eval_doc_hashes(
 ) -> frozenset[bytes]:
     hashes: set[bytes] = set()
     for domain, domain_cfg in validation_cfg.get("domains", {}).items():
+        source = str(domain_cfg.get("source", ""))
+        if source.startswith("file:"):
+            print(f"[eval_split] {domain}: raw file source ({source}) は文書境界が無いためハッシュ除外をスキップ",
+                  flush=True)
+            continue
         spec = domain_spec(domain_cfg, validation_cfg, data_cfg)
         key = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:16]
         path = Path(cache_dir) / f"{domain}_{key}.json"
@@ -51,18 +60,43 @@ def eval_doc_hashes(
 
 def collect_hashes(spec: dict[str, Any], rows=None) -> list[str]:
     """validation と同じ順に文書を読み、spec["bytes"] に達するまでのハッシュを返す (rows は試験用)."""
+    from src.data.text_filter import evaluate_text_filter, resolve_text_filter_config
+
+    conv_col = spec.get("conversation_column")
+    min_score = spec.get("min_score")
+    score_col = spec.get("score_column", "score")
+    text_filter = resolve_text_filter_config(spec.get("text_filter"))
+
     if rows is None:
         from src.data.byte_dataset import _load_hf_streaming
 
-        ds = _load_hf_streaming(spec["source"], spec["name"], spec["split"],
-                                {"revision": spec["revision"], "text_column": spec["text_column"]})
+        load_spec: dict[str, Any] = {
+            "revision": spec["revision"],
+            "text_column": spec["text_column"],
+        }
+        for optional_key in ("data_files", "conversation_column", "min_score", "score_column"):
+            if spec.get(optional_key) is not None:
+                load_spec[optional_key] = spec[optional_key]
+        ds = _load_hf_streaming(spec["source"], spec["name"], spec["split"], load_spec)
         if spec["skip_samples"]:
             ds = ds.skip(spec["skip_samples"])
         rows = iter(ds)
     out, total = [], 0
     for row in rows:
-        text = row.get(spec["text_column"])
-        data = text.encode("utf-8", errors="ignore") if text else b""
+        if min_score is not None:
+            sc = row.get(score_col)
+            if sc is None or float(sc) < float(min_score):
+                continue
+        if conv_col:
+            conv = row.get(conv_col) or []
+            text = "\n\n".join(str(m.get("content") or m.get("value") or "") for m in conv)
+        else:
+            text = row.get(spec["text_column"])
+        if not text:
+            continue
+        if text_filter is not None and not evaluate_text_filter(text, text_filter).accepted:
+            continue
+        data = text.encode("utf-8", errors="ignore")
         if not data:
             continue
         out.append(doc_hash(text).hex())

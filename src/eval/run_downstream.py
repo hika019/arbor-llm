@@ -25,29 +25,51 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.checkpoint_paths import resolve_checkpoint_reference  # noqa: E402
 from src.eval.cloze import CLOZE_TASKS, evaluate_cloze  # noqa: E402
 from src.eval.multiple_choice import evaluate_mc, selftest  # noqa: E402
 from src.eval.tasks import TASKS, format_fewshot_prefix, sample_fewshot  # noqa: E402
-from src.model.arbor import build_arbor  # noqa: E402
+from src.model.arbor import build_arbor, build_byte_lm  # noqa: E402
 
 
-def _load_model(ckpt_dir: Path, device: torch.device, dtype: torch.dtype):
-    """checkpoint ディレクトリ (step_XXXX または latest symlink) からモデルを復元."""
+def _resolve_eval_dtype(requested: str, cfg: dict, device: torch.device) -> torch.dtype:
+    name = requested.lower()
+    if name == "auto":
+        if device.type != "cuda":
+            return torch.float32
+        name = str(cfg.get("speed", {}).get("precision", "bf16")).lower()
+    table = {
+        "bf16": torch.bfloat16, "bfloat16": torch.bfloat16,
+        "fp16": torch.float16, "float16": torch.float16,
+        "fp32": torch.float32, "float32": torch.float32,
+    }
+    if name not in table:
+        raise ValueError(f"unknown dtype: {requested!r} (choices: auto | bf16 | fp16 | fp32)")
+    return table[name]
+
+
+def _load_model(ckpt_dir: Path, device: torch.device, requested_dtype: str = "auto"):
+    """checkpoint ディレクトリ (step_XXXX または latest symlink/pointer) からモデルを復元."""
     from safetensors.torch import load_file
 
-    ckpt_dir = ckpt_dir.resolve()
-    cfg = yaml.safe_load((ckpt_dir / "config.yaml").read_text())
-    meta = json.loads((ckpt_dir / "meta.json").read_text())
+    ckpt_dir = resolve_checkpoint_reference(ckpt_dir)
+    cfg = yaml.safe_load((ckpt_dir / "config.yaml").read_text(encoding="utf-8"))
+    meta = json.loads((ckpt_dir / "meta.json").read_text(encoding="utf-8"))
+    dtype = _resolve_eval_dtype(requested_dtype, cfg, device)
 
+    arch = cfg["model"].get("arch", "arbor")
     with torch.device(device):  # 初期値は checkpoint で上書きするので device 上で直接作る
-        model = build_arbor(cfg["model"], load_entropy_weights=False)
+        if arch == "byte_lm":
+            model = build_byte_lm(cfg["model"])
+        else:
+            model = build_arbor(cfg["model"], load_entropy_weights=False)
     model = model.to(dtype=dtype)
     weights = load_file(str(ckpt_dir / "model.safetensors"), device=str(device))
     if any(k.startswith("_orig_mod.") for k in weights):
         weights = {k.removeprefix("_orig_mod."): v for k, v in weights.items()}
     model.load_state_dict(weights, strict=True)
     model.eval()
-    return model, meta, int(cfg["model"].get("patch_size", 8))
+    return model, meta, int(cfg["model"].get("patch_size", 8)), dtype
 
 
 def main() -> int:
@@ -60,13 +82,13 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=None, help="評価問題数の上限 (試走用)")
     p.add_argument("--batch-size", type=int, default=10)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--dtype", default="auto", help="auto | bf16 | fp16 | fp32")
     p.add_argument("--selftest", action="store_true",
                    help="バッチ右 pad が採点値を変えないか実測して終了")
     p.add_argument("--out", type=Path, default=None, help="結果 JSON の出力先")
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    dtype = torch.bfloat16
     torch.manual_seed(args.seed)
 
     task_names = [t.strip() for t in args.tasks.split(",") if t.strip()]
@@ -97,12 +119,20 @@ def main() -> int:
 
     results: dict[str, dict] = {}
     for ckpt in args.ckpt:
-        model, meta, patch_size = _load_model(ckpt, device, dtype)
-        tag = f"{ckpt.parent.name}@{meta['global_step']}"
-        print(f"\n[ckpt] {tag}  ({ckpt})")
+        model, meta, patch_size, dtype = _load_model(ckpt, device, args.dtype)
+        base_tag = f"{ckpt.parent.name}@{meta['global_step']}"
+        tag = base_tag
+        suffix = 2
+        while tag in results:
+            tag = f"{base_tag}#{suffix}"
+            suffix += 1
+        print(f"\n[ckpt] {tag}  ({ckpt}) dtype={dtype}")
 
         if args.selftest:
-            docs, prefix = prepared[task_names[0]]
+            mc_tasks = [name for name in task_names if name in TASKS]
+            if not mc_tasks:
+                raise SystemExit("--selftest requires at least one multiple-choice task")
+            docs, prefix = prepared[mc_tasks[0]]
             st = selftest(model, docs[:40], prefix, device=device, dtype=dtype,
                           batch_size=args.batch_size, patch_size=patch_size)
             print(f"  順序不変性 (バッチ構成を変える)   : {st['order_gap_nats']:.2e} nats"
@@ -115,7 +145,8 @@ def main() -> int:
                   f"b={args.batch_size + 1} → {st['acc_at_b_plus_1']:.3f}")
             print("  → checkpoint 間の差がこの形状ノイズより小さければ判定不能")
             del model
-            torch.cuda.empty_cache()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
             continue
 
         results[tag] = {}
@@ -134,7 +165,8 @@ def main() -> int:
                   f"margin_mean={m['margin_mean']:+.4f} margin={m['margin']:+.4f} "
                   f"gold_bpb={m['gold_bpb']:.4f} (n={m['n']})")
         del model
-        torch.cuda.empty_cache()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     if args.selftest:
         return 0
@@ -153,7 +185,7 @@ def main() -> int:
                       f"gold_bpb={m['gold_bpb']:.4f}")
 
     if args.out:
-        args.out.write_text(json.dumps(results, ensure_ascii=False, indent=2))
+        args.out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\n[out] {args.out}")
     return 0
 

@@ -22,7 +22,12 @@ from typing import Callable
 import torch
 import torch.nn.functional as F
 
-from src.eval.multiple_choice import PAD_ID, _ids
+from src.eval.multiple_choice import (
+    _forward_fixed_logits,
+    _ids,
+    _model_max_bytes,
+    _model_pad_id,
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,8 @@ def _repeat(source: str, far: bool, n_docs: int = 300, seed: int = 3) -> Callabl
                 cut += 1
             head = raw[:cut].decode("utf-8")
             tail = raw[cut:cut + 32].decode("utf-8", errors="ignore")  # 末尾の欠けた文字を落とす
+            if not head or not tail:
+                continue
             filler = ""
             if far:
                 others = []
@@ -165,40 +172,62 @@ def evaluate_cloze(
     batch_size: int,
     patch_size: int,
 ) -> dict[str, float]:
-    seqs = []
-    for d in docs:
-        ctx, tgt = _ids(d.context), _ids(d.target)
-        seqs.append((ctx + tgt, len(ctx) - 1, len(tgt)))
-    width = math.ceil((max(len(ids) for ids, _, _ in seqs) - 1) / patch_size) * patch_size
+    if not docs:
+        raise ValueError("docs must not be empty")
+    was_training = model.training
+    model.eval()
+    max_bytes = _model_max_bytes(model)
+    pad_id = _model_pad_id(model)
+    try:
+        seqs = []
+        for idx, d in enumerate(docs):
+            ctx_ids, tgt_ids = _ids(d.context), _ids(d.target)
+            if not ctx_ids:
+                raise ValueError(f"empty context in cloze doc {idx}")
+            if not tgt_ids:
+                raise ValueError(f"empty target in cloze doc {idx}")
+            if max_bytes is not None:
+                if len(tgt_ids) > max_bytes:
+                    raise ValueError(
+                        f"cloze target ({len(tgt_ids)} bytes) exceeds model max_bytes={max_bytes} in doc {idx}"
+                    )
+                if len(ctx_ids) + len(tgt_ids) - 1 > max_bytes:
+                    keep_ctx = max_bytes + 1 - len(tgt_ids)
+                    ctx_ids = ctx_ids[-keep_ctx:]
+            seqs.append((ctx_ids + tgt_ids, len(ctx_ids) - 1, len(tgt_ids)))
+        ps = max(1, int(patch_size))
+        width = math.ceil((max(len(ids) for ids, _, _ in seqs) - 1) / ps) * ps
+        if max_bytes is not None:
+            width = min(width, max_bytes)
 
-    use_autocast = dtype in (torch.bfloat16, torch.float16)
-    n_correct = 0
-    total_nll = 0.0
-    total_bytes = 0
-    for i in range(0, len(seqs), batch_size):
-        chunk = seqs[i : i + batch_size]
-        x = torch.full((batch_size, width), PAD_ID, dtype=torch.long)
-        labels = torch.full((batch_size, width), -100, dtype=torch.long)
-        for j, (ids, start, n) in enumerate(chunk):
-            inp = ids[:-1]
-            x[j, : len(inp)] = torch.tensor(inp, dtype=torch.long)
-            labels[j, start : start + n] = torch.tensor(ids[start + 1 : start + 1 + n], dtype=torch.long)
-        x, labels = x.to(device), labels.to(device)
-        ctx = torch.autocast(device_type=device.type, dtype=dtype) if use_autocast else torch.no_grad()
-        with ctx:
-            logits = model(x).logits
-        logits = logits[:, :width].float()
-        nll = F.cross_entropy(
-            logits.flatten(0, 1), labels.flatten(), ignore_index=-100, reduction="none"
-        ).view(batch_size, width)
-        mask = labels != -100
-        hit = (logits.argmax(-1) == labels) | ~mask
-        for j, (_, _, n) in enumerate(chunk):
-            n_correct += int(hit[j].all())
-            total_nll += float(nll[j].sum())
-            total_bytes += n
-    return {
-        "acc": n_correct / len(docs),
-        "target_bpb": total_nll / max(total_bytes, 1) / math.log(2),
-        "n": len(docs),
-    }
+        n_correct = 0
+        total_nll = 0.0
+        total_bytes = 0
+        for i in range(0, len(seqs), batch_size):
+            chunk = seqs[i : i + batch_size]
+            x = torch.full((batch_size, width), pad_id, dtype=torch.long)
+            labels = torch.full((batch_size, width), -100, dtype=torch.long)
+            for j, (ids, start, n) in enumerate(chunk):
+                inp = ids[:-1]
+                x[j, : len(inp)] = torch.tensor(inp, dtype=torch.long)
+                labels[j, start : start + n] = torch.tensor(ids[start + 1 : start + 1 + n], dtype=torch.long)
+            x, labels = x.to(device), labels.to(device)
+            logits = _forward_fixed_logits(model, x, device=device, dtype=dtype)
+            logits = logits[:, :width].float()
+            nll = F.cross_entropy(
+                logits.flatten(0, 1), labels.flatten(), ignore_index=-100, reduction="none"
+            ).view(batch_size, width)
+            mask = labels != -100
+            hit = (logits.argmax(-1) == labels) | ~mask
+            for j, (_, _, n) in enumerate(chunk):
+                n_correct += int(hit[j].all())
+                total_nll += float(nll[j].sum())
+                total_bytes += n
+        return {
+            "acc": n_correct / len(docs),
+            "target_bpb": total_nll / max(total_bytes, 1) / math.log(2),
+            "n": len(docs),
+        }
+    finally:
+        if was_training:
+            model.train()

@@ -36,7 +36,9 @@ def parse_args() -> argparse.Namespace:
 
 
 def resolve_weights(checkpoint: Path) -> Path:
-    path = checkpoint.expanduser().resolve()
+    from src.checkpoint_paths import resolve_checkpoint_reference
+
+    path = resolve_checkpoint_reference(checkpoint.expanduser())
     if path.is_dir():
         path = path / "model.safetensors"
     if not path.is_file():
@@ -55,12 +57,15 @@ def load_entropy_model(
     dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
     model = ByteLM(entropy_cfg).to(device=device, dtype=dtype).eval()
     state = safe_load(str(resolve_weights(checkpoint)), device="cpu")
-    normalized: dict[str, torch.Tensor] = {}
-    for key, value in state.items():
-        key = key.removeprefix("_orig_mod.")
-        if key.startswith("entropy_model."):
-            key = key.removeprefix("entropy_model.")
-        normalized[key] = value
+    stripped = {key.removeprefix("_orig_mod."): value for key, value in state.items()}
+    if any(key.startswith("entropy_model.") for key in stripped):
+        normalized = {
+            key.removeprefix("entropy_model."): value
+            for key, value in stripped.items()
+            if key.startswith("entropy_model.")
+        }
+    else:
+        normalized = stripped
     if char_rest and not any(k.startswith("char_rest.") for k in normalized):
         head_file = resolve_weights(checkpoint).parent / CHAR_REST_HEAD_FILE
         if not head_file.is_file():

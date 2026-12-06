@@ -1480,8 +1480,15 @@ class ArborModel(nn.Module):
                 em_cfg["char_rest_head"] = True
             self.entropy_model = ByteLM(em_cfg)
             self.entropy_model.requires_grad_(False)
+            self.entropy_model.eval()
         else:
             self.entropy_model = None
+
+    def train(self, mode: bool = True) -> "ArborModel":
+        super().train(mode)
+        if self.entropy_model is not None:
+            self.entropy_model.eval()
+        return self
 
     # ------------------------------------------------------------- pieces
     def _byte_doc_ids(self, input_ids: torch.Tensor, is_byte: torch.Tensor | None = None) -> torch.Tensor:
@@ -1656,6 +1663,17 @@ class ArborModel(nn.Module):
             k = max(int(patch_starts.sum(1).max()), 1)
         else:
             k = cfg.seq_patches
+            if not torch.compiler.is_compiling():
+                if patch_starts.shape != (b, t):
+                    raise ValueError(
+                        f"patch_starts shape {tuple(patch_starts.shape)} must match input_ids {(b, t)}"
+                    )
+                if b > 0 and t > 0:
+                    max_patches = int(patch_starts.bool().sum(1).max().item())
+                    if max_patches > k:
+                        raise ValueError(
+                            f"patch_starts has {max_patches} patches in a row, exceeding seq_patches={k}"
+                        )
         is_byte = input_ids != cfg.pad_token_id
         # PAD を 1 つの patch に集めると scatter_add が同じ番地に集中して遅いので散らす
         ar = torch.arange(t, device=input_ids.device)

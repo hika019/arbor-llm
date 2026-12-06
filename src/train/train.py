@@ -477,6 +477,26 @@ def resolve_entropy_lm_reference(cfg: dict, arbor_config_path: Path) -> dict:
     return resolved
 
 
+def resolve_config_for_run(
+    cfg: dict, config_path: Path, *, allow_saved_inline: bool = False,
+) -> dict:
+    """Load/resolve entropy LM config, allowing self-contained saved checkpoint configs."""
+    model_cfg = cfg.get("model", {})
+    if (
+        model_cfg.get("arch", "arbor") == "arbor"
+        and model_cfg.get("patching_mode", "static") in ("entropy", "entropy_char")
+        and model_cfg.get("entropy_model") is not None
+    ):
+        is_saved_ckpt_cfg = (config_path.resolve().parent / "meta.json").is_file()
+        if not cfg.get("entropy_lm_config") and (allow_saved_inline or is_saved_ckpt_cfg):
+            return copy.deepcopy(cfg)
+        if cfg.get("entropy_lm_config") and is_saved_ckpt_cfg:
+            resolved = copy.deepcopy(cfg)
+            resolved["entropy_lm_config_resolved"] = resolved.pop("entropy_lm_config")
+            return resolved
+    return resolve_entropy_lm_reference(cfg, config_path)
+
+
 def config_hash(cfg: dict) -> str:
     return hashlib.sha256(yaml.safe_dump(cfg, sort_keys=True).encode()).hexdigest()[:12]
 
@@ -592,6 +612,8 @@ def rebase_scheduler_lr(
         group["lr"] = lr
     if hasattr(scheduler, "_last_lr"):
         scheduler._last_lr = list(lrs)
+    if hasattr(scheduler, "_apply_weight_decay"):
+        scheduler._apply_weight_decay()
     return lrs
 
 
@@ -656,6 +678,8 @@ def evaluate_validation(
                 if batch_cache is not None:
                     batch_cache[domain] = batches
             domain_sums = {k: 0.0 for k in totals}
+            model_cfg = getattr(model, "cfg", None)
+            eos_id = int(getattr(model_cfg, "eos_token_id", 2))
             for batch in batches:
                 inputs = batch["input_ids"].to(device, non_blocking=True)
                 labels = batch["labels"].to(device, non_blocking=True)
@@ -669,15 +693,17 @@ def evaluate_validation(
                 with amp_context:
                     out = model(*model_args)
                     metrics = byte_metrics(out.logits, labels, inputs=inputs,
-                                           patch_starts=model_args[1] if len(model_args) > 1 else None)
+                                           patch_starts=model_args[1] if len(model_args) > 1 else None,
+                                           eos_token_id=eos_id)
                 for key, value in metrics.items():
                     if key.endswith(("_nll", "_count")):
                         domain_sums[key] = domain_sums.get(key, 0.0) + value
-            for key, value in finalize_byte_metrics(domain_sums).items():
+            finalized = finalize_byte_metrics(domain_sums)
+            for key, value in finalized.items():
                 results[f"{domain}_{key}"] = value
             # Existing bpb keys now mean raw bytes. Old objective is explicit.
             if domain_sums["raw_byte_count"]:
-                results[f"{domain}_bpb"] = finalize_byte_metrics(domain_sums)["raw_byte_bpb"]
+                results[f"{domain}_bpb"] = finalized["raw_byte_bpb"]
             for key, value in domain_sums.items():
                 totals[key] = totals.get(key, 0.0) + value
         aggregate = finalize_byte_metrics(totals)
@@ -1460,7 +1486,7 @@ def main() -> int:
     benchmark_mode = args.benchmark_steps is not None
     timing_mark("parse_args")
     cfg = load_config(args.config)
-    cfg = resolve_entropy_lm_reference(cfg, args.config)
+    cfg = resolve_config_for_run(cfg, args.config, allow_saved_inline=bool(args.resume or args.init_from))
     timing_mark("load_config")
     git_info = git_metadata(_ROOT)
     timing_mark("git_metadata")
@@ -1521,8 +1547,9 @@ def main() -> int:
         if args.resume:
             raise SystemExit("[train] ERROR: --init-from と --resume は併用できない")
         from safetensors.torch import load_file as safe_load
+        from src.checkpoint_paths import resolve_checkpoint_reference
 
-        init_path = Path(args.init_from).resolve()
+        init_path = resolve_checkpoint_reference(Path(args.init_from))
         if init_path.is_dir():
             init_path = init_path / "model.safetensors"
         if not init_path.exists():
@@ -1724,6 +1751,12 @@ def main() -> int:
         meta, dl_state = ckpt.load(args.resume, base_model, optimizer, scheduler, map_location=device)
         print(f"[train] checkpoint loaded in {time.perf_counter() - t0:.1f}s")
         timing_mark("checkpoint_loaded", device)
+        global_step = meta.global_step
+        best_loss = meta.best_loss
+        if "consumed_bytes" in meta.extra:
+            consumed["bytes"] = int(meta.extra["consumed_bytes"])
+        elif total_bytes:
+            raise SystemExit("[train] ERROR: checkpoint に consumed_bytes が無く optim.total_bytes の進行を復元できない")
         optim_diff_keys = (
             sorted(
                 k for k in set(saved_optim_cfg or {}) | set(cfg["optim"])
@@ -1760,12 +1793,6 @@ def main() -> int:
             refreshed = refresh_bitlinear_training_cache(base_model)
             if refreshed:
                 print(f"[train] bitnet_weight_cache refreshed after resume layers={refreshed}")
-        global_step = meta.global_step
-        best_loss = meta.best_loss
-        if "consumed_bytes" in meta.extra:
-            consumed["bytes"] = int(meta.extra["consumed_bytes"])
-        elif total_bytes:
-            raise SystemExit("[train] ERROR: checkpoint に consumed_bytes が無く optim.total_bytes の進行を復元できない")
         if track_raw_bytes and not benchmark_mode:
             saved_raw_count = meta.extra.get("consumed_raw_byte_targets")
             if saved_raw_count is None:
@@ -1844,6 +1871,13 @@ def main() -> int:
     stop = StopFlag()
     meter = ThroughputMeter(window=cfg["logging"].get("throughput_window", 50))
     effective_cfg = copy.deepcopy(cfg)
+    if (
+        "entropy_lm_config" in effective_cfg
+        and effective_cfg.get("model", {}).get("entropy_model") is not None
+    ):
+        # Saved checkpoint configs must be self-contained without violating
+        # the single-source entropy_lm_config vs inline model.entropy_model rule.
+        effective_cfg["entropy_lm_config_resolved"] = effective_cfg.pop("entropy_lm_config")
     effective_cfg["data"] = dict(data_cfg)
     effective_cfg["checkpoint"] = dict(ckpt_cfg)
     effective_cfg["checkpoint"]["dir"] = str(ckpt_dir)
@@ -2265,7 +2299,23 @@ def main() -> int:
             total_steps=total_steps, total_bytes=total_bytes, total_raw_targets=total_raw_targets,
             stage_raw_targets=args.stop_after_raw_bytes)
 
+    def next_training_batch():
+        nonlocal data_iter
+        try:
+            return next(data_iter)
+        except StopIteration:
+            if not data_cfg.get("repeat_on_exhaustion", True):
+                raise RuntimeError(
+                    "Research corpus exhausted before its raw-byte budget; refusing to repeat data"
+                )
+            data_iter = make_data_iter()
+            try:
+                return next(data_iter)
+            except StopIteration as exc:
+                raise RuntimeError("training dataloader yielded no batches") from exc
+
     while not training_done():
+        nvtx_pushed = False
         try:
             if (
                 nsys_wait is not None
@@ -2303,6 +2353,7 @@ def main() -> int:
                     prof_wait = None
             if nsys_capturing:
                 torch.cuda.nvtx.range_push("arbor.step")
+                nvtx_pushed = True
             step_t0 = time.perf_counter()
             bytes_this_step = 0
             raw_targets_this_step = None
@@ -2319,7 +2370,7 @@ def main() -> int:
                 if first_step_in_process and micro == 0:
                     print("[train] 最初の batch 待ち (データ準備)...", flush=True)
                 t0 = time.perf_counter()
-                batch = next(data_iter)
+                batch = next_training_batch()
                 interval_cpu_ms["batch_wait"] += (time.perf_counter() - t0) * 1000.0
                 if first_step_in_process and micro == 0:
                     print(f"[train] 最初の batch ready ({time.perf_counter() - t0:.1f}s)。"
@@ -2479,8 +2530,9 @@ def main() -> int:
                         "[train] packed_ternary_first_step_cache_keys="
                         f"{len(real_step_keys)} rank={_distributed_rank()}"
                     )
-            if nsys_capturing:
+            if nvtx_pushed:
                 torch.cuda.nvtx.range_pop()
+                nvtx_pushed = False
 
             global_step += 1
             interval_steps += 1
@@ -2777,64 +2829,68 @@ def main() -> int:
                 # P1: validationはtraining用compiled wrapperではなく、base_modelを
                 # 共有する独立wrapper (既定eager) で実行する。validationがここで
                 # 例外終了しても、上のrecovery checkpointは既にresume可能。
-                if validation_enabled and not stop_save:
-                    val_t0 = time.perf_counter()
-                    validation_results = evaluate_validation(
-                        validation_model,
-                        validation_loaders,
-                        device,
-                        compute_dtype,
-                        use_autocast,
-                        int(validation_cfg.get("max_batches", 16)),
-                        batch_cache=validation_batch_cache,
-                        packer_factory=make_packer if packer is not None else None,
-                    )
-                    mean_bpb = validation_results.get("mean_bpb")
-                    if mean_bpb is None:
-                        is_best = False
-                        print("[val] no valid labels; best not updated")
-                    else:
-                        val_score = torch.tensor(
-                            mean_bpb, device=device, dtype=torch.float32
+                # Background PrefetchedPacker holds base_model.entropy_model; pause
+                # it so validation/sampling/probes never race with overlap packing.
+                pause_ctx = packer_prefetcher.pause() if packer_prefetcher is not None else nullcontext()
+                with pause_ctx:
+                    if validation_enabled and not stop_save:
+                        val_t0 = time.perf_counter()
+                        validation_results = evaluate_validation(
+                            validation_model,
+                            validation_loaders,
+                            device,
+                            compute_dtype,
+                            use_autocast,
+                            int(validation_cfg.get("max_batches", 16)),
+                            batch_cache=validation_batch_cache,
+                            packer_factory=make_packer if packer is not None else None,
                         )
-                        is_best = bool((val_score < best_loss_tensor).cpu())
-                        best_loss_tensor = torch.minimum(best_loss_tensor, val_score)
-                        parts = " ".join(
-                            f"{k}={v:.4f}"
-                            for k, v in sorted(validation_results.items())
+                        mean_bpb = validation_results.get("mean_bpb")
+                        if mean_bpb is None:
+                            is_best = False
+                            print("[val] no valid labels; best not updated")
+                        else:
+                            val_score = torch.tensor(
+                                mean_bpb, device=device, dtype=torch.float32
+                            )
+                            is_best = bool((val_score < best_loss_tensor).cpu())
+                            best_loss_tensor = torch.minimum(best_loss_tensor, val_score)
+                            parts = " ".join(
+                                f"{k}={v:.4f}"
+                                for k, v in sorted(validation_results.items())
+                            )
+                            print(
+                                f"[val] step={global_step} {parts} "
+                                f"elapsed={time.perf_counter() - val_t0:.1f}s"
+                            )
+                        with metrics_path.open("a", encoding="utf-8") as f:
+                            f.write(json.dumps({
+                                "step": global_step,
+                                "validation": validation_results,
+                                "best_metric": "validation_raw_byte_bpb_v1",
+                                "time": time.time(),
+                            }) + "\n")
+
+                        best_loss = float(best_loss_tensor.cpu())
+                        validated_meta = make_checkpoint_meta(
+                            step=global_step,
+                            best_value=best_loss,
+                            validation_results=validation_results,
+                            validation_status="complete",
+                        )
+                        ckpt.update_metadata(
+                            saved_dir, validated_meta, is_best=is_best
                         )
                         print(
-                            f"[val] step={global_step} {parts} "
-                            f"elapsed={time.perf_counter() - val_t0:.1f}s"
+                            f"[train] checkpoint metadata updated @ step={global_step}"
+                            f"{' (best)' if is_best else ''}"
                         )
-                    with metrics_path.open("a", encoding="utf-8") as f:
-                        f.write(json.dumps({
-                            "step": global_step,
-                            "validation": validation_results,
-                            "best_metric": "validation_raw_byte_bpb_v1",
-                            "time": time.time(),
-                        }) + "\n")
 
-                    best_loss = float(best_loss_tensor.cpu())
-                    validated_meta = make_checkpoint_meta(
-                        step=global_step,
-                        best_value=best_loss,
-                        validation_results=validation_results,
-                        validation_status="complete",
-                    )
-                    ckpt.update_metadata(
-                        saved_dir, validated_meta, is_best=is_best
-                    )
-                    print(
-                        f"[train] checkpoint metadata updated @ step={global_step}"
-                        f"{' (best)' if is_best else ''}"
-                    )
-
-                best_improved_tensor = torch.tensor(False, device=device)
-                if sampling_enabled:
-                    sample_at_checkpoint(saved_dir, global_step)
-                if probes_enabled:
-                    probes_at_checkpoint(saved_dir, global_step)
+                    best_improved_tensor = torch.tensor(False, device=device)
+                    if sampling_enabled:
+                        sample_at_checkpoint(saved_dir, global_step)
+                    if probes_enabled:
+                        probes_at_checkpoint(saved_dir, global_step)
 
             if stop_now:
                 print("[train] stop requested, exiting cleanly.")
@@ -2842,11 +2898,9 @@ def main() -> int:
             if args.dry_run:
                 break
 
-        except StopIteration:
-            if not data_cfg.get("repeat_on_exhaustion", True):
-                raise RuntimeError("Research corpus exhausted before its raw-byte budget; refusing to repeat data")
-            data_iter = make_data_iter()
-            continue
+        finally:
+            if nvtx_pushed:
+                torch.cuda.nvtx.range_pop()
 
     if isinstance(data_iter, CudaBatchPrefetcher):
         data_iter.close()

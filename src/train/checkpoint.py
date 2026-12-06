@@ -300,7 +300,16 @@ class CheckpointManager:
                 return resolve_checkpoint_reference(link)
             return None
         p = Path(which)
-        path = p if p.is_absolute() else self.root / which
+        if p.is_absolute():
+            path = p
+        else:
+            candidate = self.root / which
+            if candidate.exists() or candidate.is_symlink():
+                path = candidate
+            elif p.exists() or p.is_symlink():
+                path = p
+            else:
+                path = candidate
         return resolve_checkpoint_reference(path) if path.name in ("latest", "best", "final") else path
 
     # -------------------------------------------------------------- prune

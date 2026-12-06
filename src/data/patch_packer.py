@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
@@ -421,6 +421,14 @@ class PrefetchedPacker:
             with self._cond:
                 pending = list(self._replay) + list(self._buf)
         return source, packer_state, pending
+
+    @contextmanager
+    def pause(self):
+        """Pause background packing and synchronize its CUDA stream while main thread uses entropy_model."""
+        with self._pack_lock:
+            if self.stream is not None:
+                self.stream.synchronize()
+            yield
 
     def close(self) -> None:
         with self._cond:
