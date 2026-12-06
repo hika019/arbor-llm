@@ -160,10 +160,80 @@ Byte Latent Transformer (BLT) において Entropy LM が担う役割は、**pat
    - [x] `configs/arbor.yaml` の `validation.domains`（`ja_web`, `math`, `code`）へ `text_filter` 追加および `macro_mean_bpb` 記録（PROC-03）
    - [x] 凍結 `entropy_model` の FP32 重み保持（PROC-04：`ArborModel.to()` / `ArborByteGenerator` / `show_entropy_threshold_stats.py`）
    - [x] 同期チェックポイント保存時（`async_save=False` / `is_final` / `force_sync`）の CPU 一括複製を回避し、16GB RAM WSL2 環境でのホスト OOM を防止（`src/train/checkpoint.py`）
-2. **RTX 4090 短期検証実験（各 200〜500 step）**
-   - [ ] `bitlinear_compute_mode`: `off`（eager STE 参照）vs `int8` vs `ternary + int8_block` の loss / val BPB / grad norm パリティ検証（PROC-05 / `TRAIN-07`）
-     - 途中確認（Run A `ternary + int8_block`, 41M Entropy LM）：`decay_params=937.76M / no_decay_params=230.86M`、初回 packed ternary autotune（`4096/6144/8192` 全バケット）完了・キャッシュ保存済み、定常速度 `65.8–67.8 KB/s`（`step_ms ≈ 425ms`、`loss: 3.51 → 2.38` @ step 100）。
-   - [ ] `local_attn_window`: `null` vs `512` の A/B 比較＋ Global 差し替え感度テスト（PROC-02）
+2. **RTX 4090 短期検証実験（各 200 step, 同一ローカルデータ・シード 42）**
+   - [x] `bitlinear_compute_mode`: `off`（eager STE 参照）vs `int8` vs `ternary + int8_block` の loss / val BPB / 単層勾配パリティ検証（PROC-05 / `TRAIN-07`）→ §4.1
+   - [x] `local_attn_window`: `null` vs `512` の A/B 比較＋ Global 差し替え感度テスト（PROC-02）→ §4.2・§4.3
 3. **再現性・記録整備**
    - [x] HF データセット `revision` の SHA ピン留め（PROC-03 / PROC-06：`configs/arbor.yaml`, `src/eval/tasks.py`, `src/eval/cloze.py`）
-   - [x] `show_entropy_threshold_stats.py` 修正および本ドキュメントの commit（GitHub Issue #2 更新は別途）
+   - [x] `show_entropy_threshold_stats.py` 修正および本ドキュメントの更新・記録
+
+---
+
+## 4. RTX 4090 実測検証結果（2026-12-06）
+
+共通条件：Arbor 1B（1210.3M, 凍結 41M FP32 Entropy LM `step_0000007640`, `threshold=2.0`, `seq_patches=512`, `max_bytes=8192`, `byte_buckets=[4096, 6144, 8192]`）、PROC-01/03/04 修正適用済み（`decay=937.76M / no_decay=230.86M`）、ローカル確定 parquet 7 ソース + 5 ドメイン held-out validation、`seed=42`, `micro_batch_size=1`, `grad_accum_steps=8`, `lr=8e-4`, `warmup=20`, `total_steps=200`（`entropy_prefetch_mode=synchronous` で全 run 完全に同一バイト列を入力）。
+
+### 4.1 PROC-05（`TRAIN-07`）: `bitlinear_compute_mode` パリティ検証
+
+#### 200-step 学習曲線・held-out Val BPB・スループット（`local_attn_window: null`）
+| Run | `bitlinear_compute_mode` | `torch_compile` | 定常速度 (B/s) | `step_ms` (fwd / bwd) | Peak Alloc | step 100 Val BPB | **step 200 Val BPB** | `ja_web` | `wiki_ja` | `english` | `math` | `code` |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **C (参照)** | `off` (BF16 STE) | OFF (eager) | 11,446 | 2314.2 (1431.9 / 765.9) | 18.10 GiB | 3.6467 | **2.9409** | 2.6598 | 2.7173 | 2.9380 | 3.3848 | 3.0046 |
+| **A (現行)** | `ternary` + `int8_block` | ON (`reduce-overhead`) | **59,544** | **422.2** (76.0 / 237.7) | **15.38 GiB** | 3.7103 | **2.9500** (`+0.0091`) | 2.6600 | 2.7168 | 2.9517 | 3.4069 | 3.0146 |
+| **B** | `int8` + FP8 bwd | ON (`reduce-overhead`) | 9,547\* | 2833.7\* (229.1 / 1944.0) | 18.99 GiB\* | 3.5834 | **2.8685** (`-0.0724`) | 2.5915 | 2.6512 | 2.8655 | 3.3115 | 2.9229 |
+
+\* Run B (`int8`) は `bitnet_weight_cache=2.60 GiB`（`ternary` は `0.43 GiB`）が原因で RTX 4090（有効 22.49 GiB）から溢れて WDDM 共有メモリへ退避し、約 6〜7 倍低下した。
+
+#### 単一 `BitLinear`（`4096 × 2048 × 2048`, BF16, A8）1-step 数値パリティ vs `off` (BF16 STE)
+| mode | `y` cos / rel_err | `dX` cos / rel_err | `dW` cos / rel_err | norm_ratio (`y / dX / dW`) |
+|---|---|---|---|---|
+| **`ternary` + `int8_block`** | `0.999996` / `0.30%` | `0.999962` / **`0.87%`** | `0.999973` / **`0.73%`** | `0.99997 / 1.00001 / 1.00003` |
+| `int8` (FP8 E4M3 tensorwise bwd) | `0.999996` / `0.30%` | `0.999645` / `2.68%` | `0.999293` / `3.76%` | `0.99997 / 1.00197 / 0.99992` |
+
+#### PROC-05 結論
+- **現行デフォルト `ternary + int8_block` は eager BF16 STE 参照解とのパリティが極めて良好**（単層 `dX`/`dW` 相対誤差 `<0.9%`・norm 比 `1.0000`、200 step Val BPB 差 `+0.0091 BPB` [+0.3%]、速度 5.2×、VRAM `-2.7 GiB`）。`int8` の FP8 tensorwise backward は `dW` 誤差が 5 倍大きく（`3.76%`）、24GB GPU ではキャッシュ容量（`2.60 GiB`）超過により共有メモリ退避も発生するため、**1B 本番学習には `ternary + int8_block` の継続採用が妥当**。
+
+---
+
+### 4.2 PROC-02: `local_attn_window: null` vs `512` A/B 比較（`ternary + int8_block`）
+
+| Run | `local_attn_window` | 定常速度 (B/s) | `step_ms` (fwd / bwd) | step 100 Val BPB | **step 200 Val BPB** | `ja_web` | `wiki_ja` | `english` | `math` | `code` | `ctx 512+` BPB |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A** | `null`（文書全域） | 59,544 | 422.2 (76.0 / 237.7) | 3.7103 | 2.9500 | 2.6600 | 2.7168 | 2.9517 | 3.4069 | 3.0146 | 2.9213 |
+| **D** | **`512`** | **64,809** (`+8.8%`) | **387.1** (67.3 / 211.8) | **3.5562** (`-0.1541`) | **2.8769** (`-0.0731`) | **2.5687** | **2.6447** | **2.8827** | **3.3430** | **2.9457** | **2.8491** (`-0.0722`) |
+
+- **`local_attn_window: 512` が速度（`+8.8%`）・品質（`-0.0731 BPB`）の両面で全 5 ドメインかつ 512B 以降の遠距離文脈でも圧勝**。`configs/arbor.yaml` の既定値を `local_attn_window: 512` へ変更する根拠が実測で得られた。
+
+---
+
+### 4.3 Global 差し替え感度テストと新発見 **[P0] PROC-08: Global 20 層の勾配 5,000 倍減衰**
+
+Run A / Run D の step 200 チェックポイントに対する 5 ドメイン × 2048B 評価での Global 介入結果：
+
+| 指標 | Run A (`window=null`) | Run D (`window=512`) |
+|---|---:|---:|
+| `normal_bpb`（2048B 単独評価） | 3.0479 | **2.9654** (`-0.0825`) |
+| `delta_zero_bpb`（Global 出力ゼロ化） | +0.2604 | +0.2213 |
+| `delta_swap_bpb`（別文書と差し替え） | +0.00043 | +0.00048 |
+| `delta_swap_far512_bpb`（512B 以降） | +0.00024 | **+0.00042**（1.8×） |
+| `global` 出力 RMS（`_run_global` 直後） | 8.33 | 8.13 |
+
+#### 層別勾配ノルム実測（Run D step 200, 1024B バッチ）
+| モジュール | `grad_norm` | `weight_norm` | 備考 |
+|---|---:|---:|---|
+| `head` | `4.6250` | 10.52 | 出力層 |
+| `decoder_layers.1` / `0` | `2.7145` / `2.7048` | 81.7 / 81.9 | Local Decoder（`d = h` 直接残差） |
+| `decoder_xattn.1` / `0` | `1.3927` / `1.6617` | 54.9 / 54.9 | Cross-Attention 自身の重み |
+| **`global_to_local`** | **`0.01409`** | 39.11 | **ここで約 118× 減衰** |
+| **`global_norm`** | **`0.000312`** | 45.19 | **さらに約 45× 減衰** |
+| **`global_layers.19 / 10 / 0`** | **`0.000400 / 0.000404 / 0.000444`** | 153.2〜153.5 | **902M 全 20 層で Local の約 1/6,000** |
+| `patch_proj` / `encoder_xattn.0` | `0.000692` / `0.000496` | 35.2 / 55.6 | Global 入力側も同様に極小 |
+| `encoder_layers.0` | `3.4094` | 82.9 | `d = h` 残差経由で Local 勾配のみ大 |
+
+#### **[P0] PROC-08 のメカニズムと深刻度**
+- Global 20 層（902M = モデル全体の 75%）の 1 要素あたり勾配 RMS は `~4 × 10⁻⁸` まで減衰しており、**Local 層（`~8 × 10⁻⁴`）の約 1/20,000**、しかも **AdamW の `eps = 1.0 × 10⁻⁸` と同オーダー**に張り付いている。
+- 結果として、step 200 時点の Global 出力は実質的に「入力非依存の定数バイアス（`delta_zero = +0.22〜0.26` なのに `delta_swap = +0.0004`）」に留まり、902M の主力バックボーンが極端に低速でしか学習できていない。
+- 減衰の主因は **`decoder_cross_attn`（BitLinear `wo` の `out_scale` 縮小 → `attn_sub_norm` → BitLinear `wv` → `norm_kv` による `1 / RMS(g) ≈ 1/8.1` 除算）→ `global_to_local`（`std = 1/√2048`）→ `global_norm`（20 層残差ストリームの巨大 RMS での除算）** という 2 段のボトルネックにある。
+- **次の最優先対策候補**：
+  1. `configs/arbor.yaml` の `local_attn_window` を `512` へ変更（実測 `-0.073 BPB`, `+8.8%` 速度）。
+  2. **PROC-08 解消の設計検証**：`CrossAttention` の FP 化（`bitnet=False`）または `global_to_local` / `norm_kv` 周辺のスケール・残差構造、および AdamW `eps`（`1e-8` → `1e-12` 等）または Global 出力の Decoder 直接加算・学習可能ゲート等の短期 A/B で、**`grad_norm(global)` の回復と `delta_swap_bpb` の大幅増大**を検証する。
