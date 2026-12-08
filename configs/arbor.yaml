@@ -42,11 +42,18 @@ model:
   local_intermediate_size: 2048
   num_local_encoder_layers: 1   # hash n-gram があれば encoder は 1 層で足りる (BLT 論文 Table 9)
   num_local_decoder_layers: 2
-  local_attn_window: null       # encoder / decoder の byte 層の causal 窓。null = 文書内の全文脈
+  # PROC-02: RTX 4090 A/B 実測で Val BPB -0.0731、速度 +8.8% (A/B で戻すなら null)
+  local_attn_window: 512        # encoder / decoder の byte 層の causal 窓。null = 文書内の全文脈
   # ---- cross-attention / hash n-gram (BLT) ----
   cross_attn_k: 2               # patch あたりの query 数。k * local_hidden_size (1536) を hidden_size へ射影
   cross_attn_heads: 12
   decoder_cross_attn_all_layers: true  # decoder の全層の前に cross-attention (BLT 論文 Table 7 の最良)
+  # PROC-08: CrossAttention の BitLinear / SubLN / 二重 norm_kv による Global 勾配減衰を解消。
+  #   A/B で旧挙動へ戻すなら cross_attn_bitnet: null, cross_attn_sub_norm: true,
+  #   decoder_cross_attn_norm_kv: true にする。
+  cross_attn_bitnet: false      # CrossAttention を FP 化 (null で local_bitnet に従う)
+  cross_attn_sub_norm: false    # FP CrossAttention では BitNet SubLN を無効化
+  decoder_cross_attn_norm_kv: false  # global_to_local(global_norm(g)) 直後の二重 RMSNorm を除去
   hash_ngram_sizes: [3, 4, 5, 6, 7, 8]
   hash_ngram_vocab: 50000       # n ごとの表の行数
   # ---- 共通 ----

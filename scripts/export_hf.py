@@ -51,7 +51,8 @@ _ARBOR_FIELDS = (
     "local_hidden_size", "local_num_heads", "local_num_kv_heads",
     "local_intermediate_size", "num_local_encoder_layers", "num_local_decoder_layers",
     "local_attn_window", "local_bitnet", "seq_patches",
-    "cross_attn_k", "cross_attn_heads", "decoder_cross_attn_all_layers",
+    "cross_attn_k", "cross_attn_heads", "decoder_cross_attn_all_layers", "cross_attn_impl",
+    "cross_attn_bitnet", "cross_attn_sub_norm", "decoder_cross_attn_norm_kv",
     "hash_ngram_sizes", "hash_ngram_vocab",
     "rope_theta", "rope_theta_global", "rope_theta_local", "norm_eps", "bitnet",
 )

@@ -31,6 +31,7 @@ _ARBOR_FIELDS = (
     "local_intermediate_size", "num_local_encoder_layers", "num_local_decoder_layers",
     "local_attn_window", "local_bitnet", "seq_patches",
     "cross_attn_k", "cross_attn_heads", "decoder_cross_attn_all_layers", "cross_attn_impl",
+    "cross_attn_bitnet", "cross_attn_sub_norm", "decoder_cross_attn_norm_kv",
     "hash_ngram_sizes", "hash_ngram_vocab",
     "rope_theta", "rope_theta_global", "rope_theta_local", "norm_eps", "bitnet",
 )
@@ -48,6 +49,7 @@ _ARBOR_DEFAULTS = dict(
     local_attn_window=None, local_bitnet=None, seq_patches=128,
     cross_attn_k=2, cross_attn_heads=None, decoder_cross_attn_all_layers=True,
     cross_attn_impl="reference",
+    cross_attn_bitnet=None, cross_attn_sub_norm=True, decoder_cross_attn_norm_kv=True,
     hash_ngram_sizes=(3, 4, 5, 6, 7, 8), hash_ngram_vocab=50000,
     rope_theta=500000.0, rope_theta_global=None, rope_theta_local=None,
     norm_eps=1e-5, bitnet=True,

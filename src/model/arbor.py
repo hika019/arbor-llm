@@ -125,6 +125,12 @@ class ArborConfig:
     cross_attn_heads: int | None = None   # None は local_num_heads
     decoder_cross_attn_all_layers: bool = True  # False なら decoder の最初の層の前だけ
     cross_attn_impl: str = "reference"  # reference | chunked (profile before selecting)
+    # CrossAttention の Linear を BitLinear にするか。None は local_bitnet に従う (後方互換)
+    cross_attn_bitnet: bool | None = None
+    # CrossAttention の出力射影前 SubLN (BitNet 用)。FP CrossAttention では False にできる
+    cross_attn_sub_norm: bool = True
+    # decoder_cross_attn の KV 入力側 RMSNorm。global_to_local 直後の二重正規化を省くなら False
+    decoder_cross_attn_norm_kv: bool = True
     # ---- hash n-gram 埋め込み (直前 n byte の rolling polynomial hash を表引きして byte 埋め込みに足す) ----
     hash_ngram_sizes: tuple[int, ...] = (3, 4, 5, 6, 7, 8)  # 空なら無効
     hash_ngram_vocab: int = 50000         # n ごとの表の行数
@@ -725,11 +731,14 @@ def _scale_residual_projections(layer_lists: list[nn.ModuleList]) -> None:
 class CrossAttention(nn.Module):
     """BLT の cross-attention (q / kv それぞれ RMSNorm → 射影、RoPE・位置埋め込みなし)。残差は呼び出し側で足す.
 
-    射影は他の attention と同じく BitLinear + SubLN (bitnet=False なら nn.Linear)。
+    bitnet=True のときは BitLinear + SubLN。bitnet=False (FP) のときは nn.Linear を
+    1/sqrt(dim) 基準で初期化し、wo のみ out_scale を掛ける (PROC-08: 0.02 固定初期化だと
+    CrossAttention 経由の逆伝播が Global 側勾配を大幅に減衰させる)。
     """
 
     def __init__(self, dim: int, n_heads: int, norm_eps: float, bitnet: bool,
-                 activation_precision: str, out_scale: float):
+                 activation_precision: str, out_scale: float,
+                 *, sub_norm: bool = True, norm_kv: bool = True):
         super().__init__()
         if dim % n_heads:
             raise ValueError(f"cross-attention の次元 {dim} は heads {n_heads} で割り切れる必要がある")
@@ -737,24 +746,33 @@ class CrossAttention(nn.Module):
         # 融合する対象 (同じ入力を射影する self-attention) と誤認する。q と kv は入力が違う
         self.heads, self.head_dim = n_heads, dim // n_heads
         self.norm_q = RMSNorm(dim, norm_eps)
-        self.norm_kv = RMSNorm(dim, norm_eps)
+        self.norm_kv = RMSNorm(dim, norm_eps) if norm_kv else None
         self.wq, self.wk, self.wv, self.wo = (
             _make_linear(dim, dim, bitnet, activation_precision) for _ in range(4)
         )
-        self.attn_sub_norm = RMSNorm(dim, norm_eps)
+        if not bitnet:
+            std = dim ** -0.5
+            for proj in (self.wq, self.wk, self.wv, self.wo):
+                nn.init.trunc_normal_(proj.weight, std=std, a=-3 * std, b=3 * std)
+        self.attn_sub_norm = RMSNorm(dim, norm_eps) if sub_norm else None
         with torch.no_grad():
             self.wo.weight.mul_(out_scale)
 
     def _heads(self, x: torch.Tensor) -> torch.Tensor:
         return x.unflatten(-1, (self.heads, self.head_dim))
 
+    def _norm_kv(self, kv: torch.Tensor) -> torch.Tensor:
+        return self.norm_kv(kv) if self.norm_kv is not None else kv
+
     def _out(self, out: torch.Tensor) -> torch.Tensor:
-        return self.wo(self.attn_sub_norm(out))
+        if self.attn_sub_norm is not None:
+            out = self.attn_sub_norm(out)
+        return self.wo(out)
 
     def forward(self, x: torch.Tensor, kv: torch.Tensor) -> torch.Tensor:
         """x: (N, Q, dim) が kv: (N, L, dim) の全位置へ attend する (生成器の 1 patch 用)."""
         q = self._heads(self.wq(self.norm_q(x))).transpose(1, 2)
-        kvn = self.norm_kv(kv)
+        kvn = self._norm_kv(kv)
         k = self._heads(self.wk(kvn)).transpose(1, 2)
         v = self._heads(self.wv(kvn)).transpose(1, 2)
         out = F.scaled_dot_product_attention(q, k, v)
@@ -766,7 +784,7 @@ class CrossAttention(nn.Module):
         """x: (B, K, k, dim) が kv: (B, T, dim) の自 patch の byte へ attend する。byte の無い patch は 0."""
         b, n_patch, kq, _ = x.shape
         q = self._heads(self.wq(self.norm_q(x)))                          # (B, K, k, H, hd)
-        kvn = self.norm_kv(kv)
+        kvn = self._norm_kv(kv)
         k = self._heads(self.wk(kvn))                                     # (B, T, H, hd)
         v = self._heads(self.wv(kvn))
         idx = patch_id[:, :, None, None, None].expand(-1, -1, kq, self.heads, self.head_dim)
@@ -798,7 +816,7 @@ class CrossAttention(nn.Module):
 
     def project_kv(self, kv_patch):
         n_patch, kq = kv_patch.shape[1:3]
-        kvn = self.norm_kv(kv_patch).flatten(1, 2)                        # (B, K*k, dim)
+        kvn = self._norm_kv(kv_patch).flatten(1, 2)                       # (B, K*k, dim)
         return (self._heads(self.wk(kvn)).unflatten(1, (n_patch, kq)),
                 self._heads(self.wv(kvn)).unflatten(1, (n_patch, kq)))
 
@@ -822,7 +840,7 @@ class CrossAttention(nn.Module):
         """
         b, n_patch, kq, _ = x.shape
         q = self._heads(self.wq(self.norm_q(x)))
-        kvn = self.norm_kv(kv)
+        kvn = self._norm_kv(kv)
         k, v = self._heads(self.wk(kvn)), self._heads(self.wv(kvn))
         seg = patch_id[:, :, None].expand(-1, -1, self.heads)
         idx = seg[:, :, :, None].expand(-1, -1, -1, self.head_dim)
@@ -1400,6 +1418,7 @@ class ArborModel(nn.Module):
         # 推論で patch_starts を省くと patch 数は入力次第 (最大 max_bytes)
         global_rope = RotaryEmbedding(dg // cfg.num_heads, max(cfg.max_bytes, cfg.seq_patches), theta_global)
         local_bitnet = cfg.bitnet if cfg.local_bitnet is None else bool(cfg.local_bitnet)
+        cross_attn_bitnet = local_bitnet if cfg.cross_attn_bitnet is None else bool(cfg.cross_attn_bitnet)
 
         def local_block() -> Block:
             return Block(dl, cfg.local_num_heads, cfg.local_num_kv_heads,
@@ -1408,13 +1427,16 @@ class ArborModel(nn.Module):
 
         n_local = cfg.num_local_encoder_layers + cfg.num_local_decoder_layers
 
-        def cross_attn() -> CrossAttention:
-            return CrossAttention(dl, cfg.cross_attn_heads or cfg.local_num_heads, cfg.norm_eps, local_bitnet,
-                                  cfg.activation_precision, out_scale=(2 * n_local) ** -0.5)
+        def cross_attn(*, norm_kv: bool = True) -> CrossAttention:
+            return CrossAttention(
+                dl, cfg.cross_attn_heads or cfg.local_num_heads, cfg.norm_eps, cross_attn_bitnet,
+                cfg.activation_precision, out_scale=(2 * n_local) ** -0.5,
+                sub_norm=bool(cfg.cross_attn_sub_norm), norm_kv=norm_kv,
+            )
 
         # Local Encoder: 文書内 causal の byte 層。各層の後に patch query が自 patch の byte へ cross-attention
         self.encoder_layers = nn.ModuleList(local_block() for _ in range(cfg.num_local_encoder_layers))
-        self.encoder_cross_attn = nn.ModuleList(cross_attn() for _ in range(cfg.num_local_encoder_layers))
+        self.encoder_cross_attn = nn.ModuleList(cross_attn(norm_kv=True) for _ in range(cfg.num_local_encoder_layers))
         # patch 内 max-pool (dl) → k 個の query (k * dl)
         self.patch_query_proj = nn.Linear(dl, kq * dl, bias=False)
         std = dl ** -0.5
@@ -1458,7 +1480,9 @@ class ArborModel(nn.Module):
         # Local Decoder: 入力は encoder の byte 表現。各層の前に自 patch の global 出力へ cross-attention
         self.decoder_layers = nn.ModuleList(local_block() for _ in range(cfg.num_local_decoder_layers))
         n_dec_xattn = cfg.num_local_decoder_layers if cfg.decoder_cross_attn_all_layers else 1
-        self.decoder_cross_attn = nn.ModuleList(cross_attn() for _ in range(n_dec_xattn))
+        self.decoder_cross_attn = nn.ModuleList(
+            cross_attn(norm_kv=bool(cfg.decoder_cross_attn_norm_kv)) for _ in range(n_dec_xattn)
+        )
         self.head_norm = RMSNorm(dl, cfg.norm_eps)
         self.head = nn.Linear(dl, cfg.vocab_size, bias=False)  # FP
         nn.init.trunc_normal_(self.head.weight, std=0.02, a=-0.06, b=0.06)
