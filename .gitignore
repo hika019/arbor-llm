@@ -58,3 +58,9 @@ nohup.out
 !docs/development_review_20261204.md
 !docs/arbor_1b_training_eval_audit_20261206.md
 !docs/entropy_lm/*.md
+
+# Superseded research progress snapshots (kept locally; current results remain tracked)
+/docs/experiments/entropy_lm_interim_20261205.json
+/docs/experiments/entropy_lm_pause_20261205.json
+/docs/experiments/entropy_lm_research_start_20261205.json
+/docs/experiments/entropy_lm_resume_v2_20261205.json
