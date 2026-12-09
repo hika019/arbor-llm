@@ -402,7 +402,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def scale_and_clip_grads_(params, scale: torch.Tensor, max_norm: float | None) -> None:
+def scale_and_clip_grads_(params, scale: torch.Tensor, max_norm: float | None) -> torch.Tensor | None:
     """勾配を scale 倍してから max_norm で clip する (乗算は 1 回)."""
     grads = [p.grad for p in params if p.grad is not None]
     if not grads:
@@ -412,6 +412,7 @@ def scale_and_clip_grads_(params, scale: torch.Tensor, max_norm: float | None) -
         norm = torch.nn.utils.get_total_norm(grads) * scale
         coef = scale * (max_norm / (norm + 1e-6)).clamp(max=1.0)
     torch._foreach_mul_(grads, coef.to(grads[0].device))
+    return norm if max_norm else None
 
 
 def training_length(optim_cfg: dict) -> tuple[int | None, int | None]:
@@ -1484,7 +1485,7 @@ def _preload_resume_packed_tune(
     return count
 
 
-def main() -> int:
+def main(*, observer=None) -> int:
     timing_mark("process_start")
     args = parse_args()
     benchmark_mode = args.benchmark_steps is not None
@@ -1699,7 +1700,7 @@ def main() -> int:
     raw_milestones = sorted(int(n) for n in cfg["checkpoint"].get("raw_byte_milestones", []))
     if any(n <= 0 for n in raw_milestones) or (args.stop_after_raw_bytes is not None and args.stop_after_raw_bytes <= 0):
         raise ValueError("raw-byte budgets and milestones must be positive")
-    track_raw_bytes = benchmark_mode or bool(raw_milestones) or args.stop_after_raw_bytes is not None or total_raw_targets is not None
+    track_raw_bytes = observer is not None or benchmark_mode or bool(raw_milestones) or args.stop_after_raw_bytes is not None or total_raw_targets is not None
     consumed = {"bytes": 0, "raw_byte_targets": 0}
     track_source_raw = track_raw_bytes and not benchmark_mode and arch == "byte_lm"
     source_count = len(data_cfg.get("sources") or [data_cfg.get("source")])
@@ -1901,6 +1902,8 @@ def main() -> int:
     cfg_hash = config_hash(effective_cfg)
     run_info = run_metadata(args, device)
     run_info["entropy_patching"] = entropy_patching_metadata(base_model, compute_dtype)
+    if observer is not None:
+        observer.initial(base_model, effective_cfg, run_info["entropy_patching"])
     run_info["data_resume_mode"] = data_cfg.get("resume_mode", "best_effort")
     print(f"[train] data_resume_mode={run_info['data_resume_mode']} "
           "(exact requires pinned data, num_workers=0, and stateful shuffle)")
@@ -2372,6 +2375,8 @@ def main() -> int:
                 torch.cuda.nvtx.range_push("arbor.step")
                 nvtx_pushed = True
             step_t0 = time.perf_counter()
+            if observer is not None:
+                observer.begin_step()
             bytes_this_step = 0
             raw_targets_this_step = None
             raw_milestone_crossed = False
@@ -2490,6 +2495,8 @@ def main() -> int:
                 with nsys_range("arbor.backward"):
                     loss.backward()
                 end_gpu_section("backward", bwd_start)
+                if observer is not None:
+                    observer.consumed(inputs, labels, model_args[1])
                 if global_step == 0:
                     timing_mark(f"step0_micro{micro}_backward_done", device)
                 detached_loss = loss.detach()
@@ -2511,7 +2518,9 @@ def main() -> int:
 
             grad_scale = loss_denom / valid_labels.clamp_min(1).float()
             accum_loss_tensor = accum_loss_tensor * grad_scale
-            scale_and_clip_grads_(model.parameters(), grad_scale, cfg["optim"].get("grad_clip"))
+            preclip_norm = scale_and_clip_grads_(model.parameters(), grad_scale, cfg["optim"].get("grad_clip"))
+            if observer is not None:
+                observer.before_update(accum_loss_tensor, preclip_norm, optimizer.param_groups[0]["lr"])
             consumed["bytes"] += bytes_this_step
             if raw_targets_this_step is not None:
                 before_raw = consumed["raw_byte_targets"]
@@ -2552,6 +2561,8 @@ def main() -> int:
                 nvtx_pushed = False
 
             global_step += 1
+            if observer is not None:
+                observer.updated(global_step, consumed, bytes_this_step, step_t0)
             interval_steps += 1
             if first_step_in_process:
                 first_step_in_process = False
@@ -2862,6 +2873,9 @@ def main() -> int:
                             batch_cache=validation_batch_cache,
                             packer_factory=make_packer if packer is not None else None,
                         )
+                        if observer is not None:
+                            observer.validated(global_step, validation_results, validation_batch_cache,
+                                               save_seconds, time.perf_counter() - val_t0)
                         mean_bpb = validation_results.get("mean_bpb")
                         if mean_bpb is None:
                             is_best = False
